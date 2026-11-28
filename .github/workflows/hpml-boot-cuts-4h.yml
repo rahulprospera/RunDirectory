@@ -19,6 +19,7 @@ on:
       par:     { description: 'max cuts at once (leave CI slots for the other agents)', default: '12' }
       smoke:   { description: 'atomic smoke a1-a3 first: gate (cuts only if all PASS) | only (smoke, no cuts; e.g. a red check) | off', default: 'gate' }
       smoke_from: { description: 'hp_ml_core branch with test/boot_replay/atom_smoke (boot agent)', default: 'boot-atom-smoke' }
+      plusargs: { description: 'extra sim plusargs for the smoke AND every cut, e.g. +verilator+error+limit+100000000', default: '' }
 permissions: { contents: read }
 concurrency: { group: 'hpml-boot-cuts-4h-${{ inputs.tb_from }}-${{ inputs.windows }}', cancel-in-progress: false }
 env:
@@ -46,7 +47,7 @@ jobs:
       - id: s
         name: a1-a3 (4h, from reset, maxcyc 1M)
         run: |
-          bash src/test/boot_replay/atom_smoke/atom_smoke.sh "$PWD/c/bin/tb" "$PWD/src/test/boot_replay/atom_smoke/img/4h" "$PWD/out" 1000000 \
+          SMOKE_EXTRA="${{ inputs.plusargs }}" bash src/test/boot_replay/atom_smoke/atom_smoke.sh "$PWD/c/bin/tb" "$PWD/src/test/boot_replay/atom_smoke/img/4h" "$PWD/out" 1000000 \
             | sed 's#/home/[^ ]*##g' | tee smoke.txt
           n=$(grep -cE '^a[0-9]: PASS' smoke.txt); echo "SMOKE PASS $n / 3"
           { echo "## 4h atomic smoke (tb_from=${{ inputs.tb_from }}): PASS $n / 3"; echo '```'; cat smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -95,7 +96,7 @@ jobs:
           echo "tb $(cut -c1-8 c/bin/tb.md5)  $(git -C c log -1 --format=%s | cut -c1-80)"
       - name: Run ${{ matrix.w }}
         run: |
-          bash src/test/boot_replay/ci_window_4h.sh "${{ matrix.w }}" "$PWD/data" "$PWD/c/bin/tb" "${{ inputs.cycles }}" "$PWD/out" \
+          TB_PLUS="${{ inputs.plusargs }}" bash src/test/boot_replay/ci_window_4h.sh "${{ matrix.w }}" "$PWD/data" "$PWD/c/bin/tb" "${{ inputs.cycles }}" "$PWD/out" \
             | sed 's#/home/[^ ]*##g'
           mkdir -p v; cp out/summary.txt "v/${{ matrix.w }}.txt"
       - uses: actions/upload-artifact@v4
