@@ -19,6 +19,7 @@ on:
       boot_extra: { description: 'plusargs for every segment', default: '+us_mark=BB:_userspace_up' }
       threads:    { description: 'verilator --threads for the sim', default: '4' }
       defines:    { description: 'extra verilator defines for the build, e.g. +define+HPML_AMO_LINE=0 (empty = none)', default: '' }
+      sha:        { description: 'optional exact commit on <branch> to build (empty = branch head)', default: '' }
 permissions: { contents: read }
 concurrency: { group: 'hpml-boot-chain-init-${{ inputs.chain }}', cancel-in-progress: false }
 env:
@@ -58,6 +59,7 @@ jobs:
             "https://x-access-token:${{ secrets.RTL_RUN_TOKEN_MLCORE }}@github.com/${{ env.REPO }}.git" src 2>e.txt
           [ $? -eq 0 ] || { echo "checkout FAILED:"; sed -E 's#(https://)[^@]*@#\1***@#g' e.txt; exit 1; }
           cd src; git config user.name boot-ci; git config user.email boot-ci@localhost
+          if [ -n "${{ inputs.sha }}" ]; then git checkout -q "${{ inputs.sha }}" || { echo "sha ${{ inputs.sha }} not on ${{ inputs.branch }}"; exit 1; }; fi
           echo "code ${{ inputs.branch }} $(git rev-parse HEAD)" | tee ../SRC.txt
           if [ -n "${{ inputs.merge }}" ]; then
             git fetch -q origin "${{ inputs.merge }}" 2>e.txt || { sed -E 's#(https://)[^@]*@#\1***@#g' e.txt; exit 1; }
