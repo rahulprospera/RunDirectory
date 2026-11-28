@@ -18,6 +18,7 @@ on:
       image_from: { description: 'hp_boot_chains branch whose data/reset/restore.hex.gz is the reset image', default: 'chain-4h' }
       boot_extra: { description: 'plusargs for every segment', default: '+us_mark=BB:_userspace_up' }
       threads:    { description: 'verilator --threads for the sim', default: '4' }
+      defines:    { description: 'extra verilator defines for the build, e.g. +define+HPML_AMO_LINE=0 (empty = none)', default: '' }
 permissions: { contents: read }
 concurrency: { group: 'hpml-boot-chain-init-${{ inputs.chain }}', cancel-in-progress: false }
 env:
@@ -67,7 +68,7 @@ jobs:
         run: |
           export PATH=/opt/verilator/bin:$PATH
           cd src; s=$(date +%s)
-          bash test/boot_replay/build_hier_savable.sh rtl /mnt/rtlbuild/obj ${{ inputs.ncore }} --threads ${{ inputs.threads }} > /mnt/rtlbuild/build.log 2>&1
+          bash test/boot_replay/build_hier_savable.sh rtl /mnt/rtlbuild/obj ${{ inputs.ncore }} --threads ${{ inputs.threads }} ${{ inputs.defines }} > /mnt/rtlbuild/build.log 2>&1
           rc=$?; echo "build rc=$rc in $(( $(date +%s) - s ))s"
           [ $rc = 0 ] || { grep -m5 '%Error' /mnt/rtlbuild/build.log; tail -5 /mnt/rtlbuild/build.log; exit 1; }
       - name: Assemble + push the chain branch (private hp_boot_chains)
@@ -84,7 +85,7 @@ jobs:
           cp ../img/data/reset/restore.hex.gz data/reset/
           cp ../src/test/boot_replay/ci_segment.sh ../src/test/boot_replay/boot_chain.sh test/boot_replay/
           echo "${{ inputs.boot_extra }}" > boot_extra.txt; : > state.txt; : > conlog/con.txt
-          cp ../SRC.txt SRC.txt; echo "ncore ${{ inputs.ncore }} threads ${{ inputs.threads }} image ${{ inputs.image_from }} $(zcat data/reset/restore.hex.gz | md5sum | cut -c1-32)" >> SRC.txt
+          cp ../SRC.txt SRC.txt; echo "ncore ${{ inputs.ncore }} threads ${{ inputs.threads }} defines '${{ inputs.defines }}' image ${{ inputs.image_from }} $(zcat data/reset/restore.hex.gz | md5sum | cut -c1-32)" >> SRC.txt
           cat SRC.txt; echo "tb $(cat bin/tb.md5)"
           git add -A; git commit -q -m "${{ inputs.chain }} init (ci $GITHUB_RUN_ID): $(head -1 SRC.txt | cut -c1-80)"
           git remote add origin "https://x-access-token:${{ secrets.RTL_BOOT_PUSH_TOKEN }}@github.com/rahulprospera/hp_boot_chains.git"
