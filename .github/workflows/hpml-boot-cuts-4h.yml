@@ -20,16 +20,31 @@ on:
       smoke:   { description: 'atomic smoke a1-a3 first: gate (cuts only if all PASS) | only (smoke, no cuts; e.g. a red check) | off', default: 'gate' }
       smoke_from: { description: 'hp_ml_core branch with test/boot_replay/atom_smoke (boot agent)', default: 'boot-atom-smoke' }
       plusargs: { description: 'extra sim plusargs for the smoke AND every cut, e.g. +verilator+error+limit+100000000', default: '' }
+      smoke_runs: { description: 'smoke runs, ";"-separated, each "<test>[:plusargs]", run in parallel; e.g. 1;2;6;3:+dbgrsv', default: '1;2;3;6' }
 permissions: { contents: read }
 concurrency: { group: 'hpml-boot-cuts-4h-${{ inputs.tb_from }}-${{ inputs.windows }}', cancel-in-progress: false }
 env:
   REPO: rahulprospera/hp_ml_core
 jobs:
-  smoke:
+  smoke-plan:
     if: inputs.smoke != 'off'
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    outputs: { ok: '${{ steps.s.outputs.ok }}' }
+    outputs: { m: '${{ steps.m.outputs.m }}', n: '${{ steps.m.outputs.n }}' }
+    steps:
+      - id: m
+        env: { RUNS: '${{ inputs.smoke_runs }}' }
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          r=[x.strip() for x in os.environ['RUNS'].split(';') if x.strip()]
+          m=[{'i':i,'t':x.split(':',1)[0].strip(),'p':(x.split(':',1)[1].strip() if ':' in x else '')} for i,x in enumerate(r)]
+          print('m='+json.dumps(m)); print('n=%d'%len(m))
+          PY
+  smoke:
+    needs: smoke-plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy: { fail-fast: false, matrix: { r: '${{ fromJSON(needs.smoke-plan.outputs.m) }}' } }
     steps:
       - name: Clone binary + boot's atom_smoke (private, sparse)
         run: |
@@ -44,17 +59,33 @@ jobs:
           (cd src && git sparse-checkout set test/boot_replay && echo "smoke $(git rev-parse --short HEAD)")
           mkdir -p src/rtl/tb/progs/build/boot
           echo "tb $(cut -c1-8 c/bin/tb.md5)  $(git -C c log -1 --format=%s | cut -c1-80)"
-      - id: s
-        name: a1-a3 (4h, from reset, maxcyc 1M)
+      - name: a${{ matrix.r.t }} ${{ matrix.r.p }} (4h, from reset, maxcyc 1M)
         run: |
-          SMOKE_EXTRA="${{ inputs.plusargs }}" bash src/test/boot_replay/atom_smoke/atom_smoke.sh "$PWD/c/bin/tb" "$PWD/src/test/boot_replay/atom_smoke/img/4h" "$PWD/out" 1000000 \
-            | sed 's#/home/[^ ]*##g' | tee smoke.txt
-          n=$(grep -cE '^a[0-9]: PASS' smoke.txt); echo "SMOKE PASS $n / 3"
-          { echo "## 4h atomic smoke (tb_from=${{ inputs.tb_from }}): PASS $n / 3"; echo '```'; cat smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          echo "ok=$([ "$n" = 3 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          T=${{ matrix.r.t }}; I=${{ matrix.r.i }}; mkdir -p up
+          TESTS=$T SMOKE_EXTRA="${{ inputs.plusargs }} ${{ matrix.r.p }}" bash src/test/boot_replay/atom_smoke/atom_smoke.sh "$PWD/c/bin/tb" "$PWD/src/test/boot_replay/atom_smoke/img/4h" "$PWD/out" 1000000 \
+            | sed 's#/home/[^ ]*##g' | sed "s#^a$T:#a$T [${{ matrix.r.p }}]:#" | tee up/r$I.txt
+          L=out/a$T/chain/seg0/seg.log; [ -f $L ] || L=$L.gz
+          zcat -f $L | grep -aE '_CK|\[RSV_HOLD\]|\[RSV_WHY\]' | sed 's#/home/[^ ]*##g' > up/lines$I.txt
+          echo "lines: $(wc -l < up/lines$I.txt)"; zcat -f $L | grep -aE '_CK|\[RSV_HOLD\]|\[RSV_WHY\] .*SCs reading' | grep -av 'SC reads invalid' | head -60
+      - uses: actions/upload-artifact@v4
+        with: { name: 'smoke-${{ matrix.r.i }}', path: up/ }
+  smoke-gate:
+    needs: [smoke-plan, smoke]
+    if: always() && needs.smoke-plan.result == 'success'
+    runs-on: ubuntu-24.04
+    outputs: { ok: '${{ steps.s.outputs.ok }}' }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'smoke-*', path: up, merge-multiple: true }
+      - id: s
+        run: |
+          cat up/r*.txt > smoke.txt 2>/dev/null; cat smoke.txt
+          n=$(grep -cE '^a[0-9]+ \[[^]]*\]: PASS' smoke.txt); N=${{ needs.smoke-plan.outputs.n }}; echo "SMOKE PASS $n / $N"
+          { echo "## 4h atomic smoke (tb_from=${{ inputs.tb_from }}): PASS $n / $N"; echo '```'; cat smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "ok=$([ "$n" = "$N" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
   plan:
-    needs: smoke
-    if: always() && inputs.smoke != 'only' && (inputs.smoke == 'off' || needs.smoke.outputs.ok == 'true')
+    needs: smoke-gate
+    if: always() && inputs.smoke != 'only' && (inputs.smoke == 'off' || needs.smoke-gate.outputs.ok == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs: { windows: '${{ steps.p.outputs.windows }}' }
