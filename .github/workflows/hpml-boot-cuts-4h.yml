@@ -59,10 +59,11 @@ jobs:
           (cd src && git sparse-checkout set test/boot_replay && echo "smoke $(git rev-parse --short HEAD)")
           mkdir -p src/rtl/tb/progs/build/boot
           echo "tb $(cut -c1-8 c/bin/tb.md5)  $(git -C c log -1 --format=%s | cut -c1-80)"
-      - name: a${{ matrix.r.t }} ${{ matrix.r.p }} (4h, from reset, maxcyc 1M)
+          NH=$(awk '/^ncore/{print $2}' c/SRC.txt); echo "NH=${NH:-4}" >> "$GITHUB_ENV"; echo "harts ${NH:-4} (SRC.txt)"
+      - name: a${{ matrix.r.t }} ${{ matrix.r.p }} (from reset, maxcyc 1M; harts from the binary's SRC.txt)
         run: |
           T=${{ matrix.r.t }}; I=${{ matrix.r.i }}; mkdir -p up
-          TESTS=$T SMOKE_EXTRA="${{ inputs.plusargs }} ${{ matrix.r.p }}" bash src/test/boot_replay/atom_smoke/atom_smoke.sh "$PWD/c/bin/tb" "$PWD/src/test/boot_replay/atom_smoke/img/4h" "$PWD/out" 1000000 \
+          TESTS=$T SMOKE_EXTRA="${{ inputs.plusargs }} ${{ matrix.r.p }}" bash src/test/boot_replay/atom_smoke/atom_smoke.sh "$PWD/c/bin/tb" "$PWD/src/test/boot_replay/atom_smoke/img/${NH}h" "$PWD/out" 1000000 \
             | sed 's#/home/[^ ]*##g' | sed "s#^a$T:#a$T [${{ matrix.r.p }}]:#" | tee up/r$I.txt
           L=out/a$T/chain/seg0/seg.log; [ -f $L ] || L=$L.gz
           zcat -f $L | grep -aE '_CK|\[RSV_HOLD\]|\[RSV_WHY\]' | sed 's#/home/[^ ]*##g' > up/lines$I.txt
@@ -81,7 +82,7 @@ jobs:
         run: |
           cat up/r*.txt > smoke.txt 2>/dev/null; cat smoke.txt
           n=$(grep -cE '^a[0-9]+ \[[^]]*\]: PASS' smoke.txt); N=${{ needs.smoke-plan.outputs.n }}; echo "SMOKE PASS $n / $N"
-          { echo "## 4h atomic smoke (tb_from=${{ inputs.tb_from }}): PASS $n / $N"; echo '```'; cat smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "## atomic smoke (tb_from=${{ inputs.tb_from }}): PASS $n / $N"; echo '```'; cat smoke.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "ok=$([ "$n" = "$N" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
   plan:
     needs: smoke-gate
