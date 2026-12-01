@@ -20,6 +20,7 @@ on:
       threads:    { description: 'verilator --threads for the sim', default: '4' }
       defines:    { description: 'extra verilator defines for the build, e.g. +define+HPML_AMO_LINE=0 (empty = none)', default: '' }
       sha:        { description: 'optional exact commit on <branch> to build (empty = branch head)', default: '' }
+      width:      { description: 'core issue width W (empty = as committed in rtl/config/rtl_core.json); regenerates rtl/hpml_cfg.vh', default: '' }
 permissions: { contents: read }
 concurrency: { group: 'hpml-boot-chain-init-${{ inputs.chain }}', cancel-in-progress: false }
 env:
@@ -66,6 +67,14 @@ jobs:
             git merge -q --no-edit FETCH_HEAD || { echo "MERGE CONFLICT with ${{ inputs.merge }}"; git diff --name-only --diff-filter=U; exit 1; }
             echo "merge ${{ inputs.merge }} $(git rev-parse FETCH_HEAD) -> local $(git rev-parse HEAD) (not pushed)" | tee -a ../SRC.txt
           fi
+      - name: Core width (optional regen of hpml_cfg.vh)
+        if: ${{ inputs.width != '' }}
+        run: |
+          cd src
+          python3 -c "import json,sys; p='rtl/config/rtl_core.json'; c=json.load(open(p)); c['issue_width']=int(sys.argv[1]); json.dump(c,open(p,'w'),indent=2)" "${{ inputs.width }}"
+          python3 rtl/flow/gen_rtl_config.py > /tmp/gencfg.log 2>&1 || { tail -20 /tmp/gencfg.log; exit 1; }
+          grep -qE '^`define HPML_W +${{ inputs.width }}\b' rtl/hpml_cfg.vh || { echo "hpml_cfg.vh is not W=${{ inputs.width }}"; grep -n 'HPML_W ' rtl/hpml_cfg.vh; exit 1; }
+          echo "width ${{ inputs.width }} (rtl_core.json issue_width, hpml_cfg.vh regenerated, not committed)" | tee -a ../SRC.txt
       - name: Build the frozen savable hier binary (NCORE=${{ inputs.ncore }})
         run: |
           export PATH=/opt/verilator/bin:$PATH
