@@ -21,6 +21,7 @@ on:
       smoke_from: { description: 'hp_ml_core branch with test/boot_replay/atom_smoke (boot agent)', default: 'boot-atom-smoke' }
       plusargs: { description: 'extra sim plusargs for the smoke AND every cut, e.g. +verilator+error+limit+100000000', default: '' }
       smoke_runs: { description: 'smoke runs, ";"-separated, each "<test>[:plusargs]", run in parallel; e.g. 1;2;6;3:+dbgrsv', default: '1;2;3;6' }
+      smoke_keep: { description: 'optional extra grep -E regex: matching seg.log lines (first 20000) are uploaded as up/keep<i>.txt, e.g. ^\\[CSR\\] with +csrtrace', default: '' }
 permissions: { contents: read }
 concurrency: { group: 'hpml-boot-cuts-4h-${{ inputs.tb_from }}-${{ inputs.windows }}', cancel-in-progress: false }
 env:
@@ -71,6 +72,7 @@ jobs:
           # (the bench re-opens +conlog as <file>.seg<N> per segment: read them all, cycle-sorted)
           ls up/con$I.raw* >/dev/null 2>&1 && python3 -c "import sys; r=[l.split() for f in sys.argv[1:] for l in open(f)]; r=sorted((x for x in r if len(x)>=3), key=lambda x:int(x[0])); print(''.join(chr(int(x[2],16)) for x in r), end='')" up/con$I.raw* > up/con$I.txt; rm -f up/con$I.raw*
           [ -f up/con$I.txt ] && { echo "---- console a$T:"; tail -40 up/con$I.txt; echo; }
+          K='${{ inputs.smoke_keep }}'; [ -n "$K" ] && { zcat -f $L | grep -aE "$K" | sed 's#/home/[^ ]*##g' | head -20000 > up/keep$I.txt; echo "keep: $(wc -l < up/keep$I.txt) lines"; }
           echo "lines: $(wc -l < up/lines$I.txt)"; zcat -f $L | grep -aE '_CK|\[RSV_HOLD\]|\[RSV_WHY\] .*SCs reading' | grep -av 'SC reads invalid' | head -60
       - uses: actions/upload-artifact@v4
         with: { name: 'smoke-${{ matrix.r.i }}', path: up/ }
