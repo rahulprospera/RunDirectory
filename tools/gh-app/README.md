@@ -5,7 +5,7 @@
 The app is `hpml-agents-ci` (id 6014727). It is installed on RunDirectory, hp_ml_core and hp_boot_chains, with actions, contents and workflows write. Its API limit is separate from the owner's account.
 
 ## Set up a machine (no files are copied between machines)
-1. **Owner:** on this machine's browser, open https://github.com/settings/apps/hpml-agents-ci and click **Generate a private key**. A `.pem` file downloads.
+1. **Owner:** on this machine's browser, open https://github.com/settings/apps/hpml-agents-ci, go to **Credentials** (left menu), then **Key pairs**, and generate a new key (NOT a client secret). A `.pem` file downloads.
    Each machine gets its own key. A lost machine's key can be deleted on that page.
 2. Move the downloaded file to `~/.config/hpml-gh-app/app.pem` and run `chmod 600` on it. **Never commit it.**
 3. Copy `gh-app-token.sh` from this folder. Before any `gh` or `git` call, run
