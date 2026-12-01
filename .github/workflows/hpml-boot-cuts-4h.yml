@@ -63,10 +63,14 @@ jobs:
       - name: a${{ matrix.r.t }} ${{ matrix.r.p }} (from reset, maxcyc 1M; harts from the binary's SRC.txt)
         run: |
           T=${{ matrix.r.t }}; I=${{ matrix.r.i }}; mkdir -p up
-          TESTS=$T SMOKE_EXTRA="${{ inputs.plusargs }} ${{ matrix.r.p }}" bash src/test/boot_replay/atom_smoke/atom_smoke.sh "$PWD/c/bin/tb" "$PWD/src/test/boot_replay/atom_smoke/img/${NH}h" "$PWD/out" 1000000 \
+          TESTS=$T SMOKE_EXTRA="${{ inputs.plusargs }} ${{ matrix.r.p }} +conlog=$PWD/up/con$I.raw" bash src/test/boot_replay/atom_smoke/atom_smoke.sh "$PWD/c/bin/tb" "$PWD/src/test/boot_replay/atom_smoke/img/${NH}h" "$PWD/out" 1000000 \
             | sed 's#/home/[^ ]*##g' | sed "s#^a$T:#a$T [${{ matrix.r.p }}]:#" | tee up/r$I.txt
           L=out/a$T/chain/seg0/seg.log; [ -f $L ] || L=$L.gz
           zcat -f $L | grep -aE '_CK|\[RSV_HOLD\]|\[RSV_WHY\]' | sed 's#/home/[^ ]*##g' > up/lines$I.txt
+          # the program's own console text (+conlog: "<cycle> <retired> <byte hex>" per byte) -> up/con$I.txt
+          # (the bench re-opens +conlog as <file>.seg<N> per segment: read them all, cycle-sorted)
+          ls up/con$I.raw* >/dev/null 2>&1 && python3 -c "import sys; r=[l.split() for f in sys.argv[1:] for l in open(f)]; r=sorted((x for x in r if len(x)>=3), key=lambda x:int(x[0])); print(''.join(chr(int(x[2],16)) for x in r), end='')" up/con$I.raw* > up/con$I.txt; rm -f up/con$I.raw*
+          [ -f up/con$I.txt ] && { echo "---- console a$T:"; tail -40 up/con$I.txt; echo; }
           echo "lines: $(wc -l < up/lines$I.txt)"; zcat -f $L | grep -aE '_CK|\[RSV_HOLD\]|\[RSV_WHY\] .*SCs reading' | grep -av 'SC reads invalid' | head -60
       - uses: actions/upload-artifact@v4
         with: { name: 'smoke-${{ matrix.r.i }}', path: up/ }
