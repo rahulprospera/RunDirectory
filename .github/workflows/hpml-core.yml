@@ -24,6 +24,7 @@ on:
       branch: { description: 'hp_ml_core branch', default: 'rtl-leaves' }
       seeds:  { description: 'differential seeds', default: '1 2 3' }
       n:      { description: 'random programs per seed', default: '65' }
+      widths: { description: 'issue widths, JSON list (e.g. [2] or [2,4])', default: '[1,2,4]' }
 permissions: { contents: read }
 concurrency: { group: hpml-core, cancel-in-progress: false }
 
@@ -98,7 +99,7 @@ jobs:
     needs: tools
     runs-on: ubuntu-latest
     timeout-minutes: 75
-    strategy: { fail-fast: false, matrix: { w: [1, 2, 4] } }
+    strategy: { fail-fast: false, matrix: { w: ${{ fromJSON(inputs.widths || '[1,2,4]') }} } }
     # ⚠ W=4 IS EXPECTED TO FAIL TODAY AND MUST NOT HIDE W=1/W=2.  A composed W=4 elaboration does
     # not fit this runner (killed twice, run 35527957238 and 35528389512, even at -j 2).  It stays
     # in the matrix so the failure is visible and dated; it is continue-on-error so the daily
@@ -162,7 +163,7 @@ jobs:
     timeout-minutes: 80
     strategy:
       fail-fast: false
-      matrix: { w: [1, 2, 4], seed: [1, 2, 3] }
+      matrix: { w: ${{ fromJSON(inputs.widths || '[1,2,4]') }}, seed: [1, 2, 3] }
     steps:
       - uses: actions/cache@v4
         with: { path: /opt/verilator, key: verilator-v5.048-u2404 }
@@ -213,7 +214,7 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 80
-    strategy: { fail-fast: false, matrix: { w: [1, 2, 4] } }
+    strategy: { fail-fast: false, matrix: { w: ${{ fromJSON(inputs.widths || '[1,2,4]') }} } }
     steps:
       - uses: actions/cache@v4
         with: { path: /opt/verilator, key: verilator-v5.048-u2404 }
