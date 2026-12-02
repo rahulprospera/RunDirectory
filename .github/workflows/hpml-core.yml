@@ -108,6 +108,12 @@ jobs:
     steps:
       - uses: actions/cache@v4
         with: { path: /opt/verilator, key: verilator-v5.048-u2404 }
+      - name: Free disk, add swap (as hpml-boot-chain-init: W=4 builds with it, Mac run 46708882942)
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup || true
+          sudo fallocate -l 16G /mnt/swapq && sudo chmod 600 /mnt/swapq && sudo mkswap /mnt/swapq >/dev/null && sudo swapon /mnt/swapq || true
+          free -g
       - name: Clone private
         run: |
           set +e
