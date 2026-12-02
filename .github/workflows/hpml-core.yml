@@ -141,10 +141,12 @@ jobs:
           echo "building W=${{ matrix.w }} with -j $BJ"
           # the same -Werror set full.sh uses: widths here are f(W), so a leaf whose parameter the
           # caller forgot is a HARD ERROR, not a warning.  That is what caught hpml_ls_stlfq at W=1.
+          # trees whose DUT is the multi-core shell (rtl/top/hpml_soc.sv) need -y top
+          TOPY=""; if [ -d top ]; then TOPY="-y top"; fi
           verilator --binary --timing -Wall -Wno-fatal \
             -Werror-WIDTHEXPAND -Werror-WIDTHTRUNC -Werror-PINMISSING \
             -j "$BJ" --top-module tb_m5_program \
-            -y prim -y atoms -y leaves -y cluster -y tb \
+            -y prim -y atoms -y leaves -y cluster $TOPY -y tb \
             --Mdir build/w -o tb tb/tb_m5_program.sv
       - uses: actions/upload-artifact@v4
         with:
