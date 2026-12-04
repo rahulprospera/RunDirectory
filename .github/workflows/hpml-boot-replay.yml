@@ -17,10 +17,11 @@ on:
       hext:    { description: 'H extension: 1 = RTL built with rtl_core.json "hext": 1 + co-sim Spike with H (WO-081 windows)', default: '0' }
       ncore:   { description: 'harts: 1 = today; 2 = the dual-core shell (l1-dual) + DUT-driven Spike -p2 co-sim (ci_window_2h.sh, WO-081 C)', default: '1' }
       plusargs: { description: 'debug: extra sim plusargs for every window (e.g. +ldptrace +l1hktrace); the window keeps tb.log.gz as evidence', default: '' }
+      width:   { description: 'issue width W (rtl_core.json issue_width): 2 = every run so far; 4 = W4', default: '2' }
       defines: { description: 'extra verilator defines appended to the build, e.g. +define+HPML_SOC_L1 +define+HPML_TB_BOOT (empty = the build is unchanged)', default: '' }
 permissions: { contents: read }
 # Its own group: never queues behind, or cancels, another agent's hpml-core run.
-concurrency: { group: 'hpml-boot-replay-n${{ inputs.ncore }}-${{ inputs.branch }}-${{ inputs.defines }}-${{ inputs.windows }}', cancel-in-progress: false }   # 1-hart and 2-hart runs never block each other
+concurrency: { group: 'hpml-boot-replay-n${{ inputs.ncore }}-w${{ inputs.width }}-${{ inputs.branch }}-${{ inputs.defines }}-${{ inputs.windows }}', cancel-in-progress: false }   # 1-hart and 2-hart runs never block each other
 
 env:
   REPO: rahulprospera/hp_ml_core
@@ -76,7 +77,7 @@ jobs:
         run: |
           sudo fallocate -l 16G /mnt/swapb && sudo chmod 600 /mnt/swapb && sudo mkswap /mnt/swapb >/dev/null && sudo swapon /mnt/swapb || true
           free -g | head -3
-      - name: Build boot sim W=2
+      - name: Build boot sim W=${{ inputs.width }}
         run: |
           export PATH=/opt/verilator/bin:$PATH
           cd src/rtl
@@ -88,7 +89,7 @@ jobs:
             case "${{ inputs.defines }}" in *HPML_TB_BOOT*) ;; *)
               grep -q '^`define HPML_TB_BOOT' tb/tb_m5_program.sv || { echo "branch does not enable HPML_TB_BOOT (or pass +define+HPML_TB_BOOT in defines)"; exit 1; } ;; esac
           fi
-          python3 - config/rtl_core.json 2 "${{ inputs.hext }}" <<'PY'
+          python3 - config/rtl_core.json "${{ inputs.width }}" "${{ inputs.hext }}" <<'PY'
           import json,sys
           p,w,h=sys.argv[1],int(sys.argv[2]),int(sys.argv[3]); c=json.load(open(p)); c["issue_width"]=w
           if h: c["rtl_only"]["hext"]=1   # the hext=1 arm (WO-081): gen_rtl_config reads rtl_only.hext; 0 leaves the JSON exactly as before
