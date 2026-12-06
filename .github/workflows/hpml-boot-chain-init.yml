@@ -79,9 +79,9 @@ jobs:
         run: |
           export PATH=/opt/verilator/bin:$PATH
           cd src; s=$(date +%s)
-          bash test/boot_replay/build_hier_savable.sh rtl /mnt/rtlbuild/obj ${{ inputs.ncore }} --threads ${{ inputs.threads }} ${{ inputs.defines }} > /mnt/rtlbuild/build.log 2>&1
-          rc=$?; echo "build rc=$rc in $(( $(date +%s) - s ))s"
-          [ $rc = 0 ] || { grep -m5 '%Error' /mnt/rtlbuild/build.log; tail -5 /mnt/rtlbuild/build.log; exit 1; }
+          rc=0; bash test/boot_replay/build_hier_savable.sh rtl /mnt/rtlbuild/obj ${{ inputs.ncore }} --threads ${{ inputs.threads }} ${{ inputs.defines }} > /mnt/rtlbuild/build.log 2>&1 || rc=$?
+          echo "build rc=$rc in $(( $(date +%s) - s ))s"
+          [ $rc = 0 ] || { grep -m10 -E '%Error|error:|Error [0-9]|Traceback' /mnt/rtlbuild/build.log; tail -30 /mnt/rtlbuild/build.log; exit 1; }
       - name: Assemble + push the chain branch (private hp_boot_chains)
         run: |
           set +e
