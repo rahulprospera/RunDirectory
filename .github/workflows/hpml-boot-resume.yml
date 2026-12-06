@@ -47,6 +47,7 @@ jobs:
             mkdir -p retire/seg$k; cp run/seg$k/retire*.gz retire/seg$k/ 2>/dev/null; cp run/seg$k/seg.log retire/seg$k/ 2>/dev/null
             echo "seg$k $st" >> state.txt
             [ "$st" = SAVED ] && { cp run/seg$k/save.sav.gz save/latest.sav.gz; echo seg$k > save/SEG; }
+            [ "$st" = SAVED ] || { mkdir -p save/roll_seg$k; cp run/seg$k/roll*.sav.gz run/seg$k/roll.txt save/roll_seg$k/ 2>/dev/null; ls save/roll_seg$k; }   # wedge/fire: keep the two rolling pre-fire saves (boot-rollsave)
             if [ "$PUSH" = true ]; then git add -A save state.txt retire conlog; git commit -q --amend -m "$BR seg$k $st (ci $GITHUB_RUN_ID)"
               git push -q -f origin HEAD:$BR 2>&1 | sed -E 's#(https://)[^@]*@#\1***@#g'; fi
             rm -rf run/seg$k
