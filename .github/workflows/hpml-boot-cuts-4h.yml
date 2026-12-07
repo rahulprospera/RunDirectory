@@ -22,6 +22,7 @@ on:
       plusargs: { description: 'extra sim plusargs for the smoke AND every cut, e.g. +verilator+error+limit+100000000', default: '' }
       smoke_runs: { description: 'smoke runs, ";"-separated, each "<test>[:plusargs]", run in parallel; e.g. 1;2;6;3:+dbgrsv', default: '1;2;3;6' }
       smoke_keep: { description: 'optional extra grep -E regex: matching seg.log lines (first 20000) are uploaded as up/keep<i>.txt, e.g. ^\\[CSR\\] with +csrtrace', default: '' }
+      smoke_cyc:  { description: 'smoke maxcyc per run (a2 4h needs ~2.4M at a fair 69b pace; 3000000 fits the 350-min job)', default: '1000000' }
       smoke_cf:   { description: 'optional: REBUILD the smoke images in the job with these extra defines (mk.sh CF), e.g. -DPERIOD=100 (empty = the committed images)', default: '' }
 permissions: { contents: read }
 concurrency: { group: 'hpml-boot-cuts-4h-${{ inputs.tb_from }}-${{ inputs.windows }}', cancel-in-progress: false }
@@ -45,7 +46,7 @@ jobs:
   smoke:
     needs: smoke-plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 350
     strategy: { fail-fast: false, matrix: { r: '${{ fromJSON(needs.smoke-plan.outputs.m) }}' } }
     steps:
       - name: Clone binary + boot's atom_smoke (private, sparse)
@@ -70,10 +71,10 @@ jobs:
           NHS=$NH TESTS=$T CF="${{ inputs.smoke_cf }}" bash $A/mk.sh "$PWD/img2" | tail -2
           rm -rf $A/img/${NH}h/a$T && cp -r img2/${NH}h/a$T $A/img/${NH}h/a$T
           echo "image a$T rebuilt with CF='${{ inputs.smoke_cf }}' ($(md5sum $A/img/${NH}h/a$T/reset/restore.hex.gz | cut -c1-8))"
-      - name: a${{ matrix.r.t }} ${{ matrix.r.p }} (from reset, maxcyc 1M; harts from the binary's SRC.txt)
+      - name: a${{ matrix.r.t }} ${{ matrix.r.p }} (from reset, maxcyc ${{ inputs.smoke_cyc }}; harts from the binary's SRC.txt)
         run: |
           T=${{ matrix.r.t }}; I=${{ matrix.r.i }}; mkdir -p up
-          TESTS=$T SMOKE_EXTRA="${{ inputs.plusargs }} ${{ matrix.r.p }} +conlog=$PWD/up/con$I.raw" bash src/test/boot_replay/atom_smoke/atom_smoke.sh "$PWD/c/bin/tb" "$PWD/src/test/boot_replay/atom_smoke/img/${NH}h" "$PWD/out" 1000000 \
+          TESTS=$T SMOKE_EXTRA="${{ inputs.plusargs }} ${{ matrix.r.p }} +conlog=$PWD/up/con$I.raw" bash src/test/boot_replay/atom_smoke/atom_smoke.sh "$PWD/c/bin/tb" "$PWD/src/test/boot_replay/atom_smoke/img/${NH}h" "$PWD/out" ${{ inputs.smoke_cyc }} \
             | sed 's#/home/[^ ]*##g' | sed "s#^a$T:#a$T [${{ matrix.r.p }}]:#" | tee up/r$I.txt
           L=out/a$T/chain/seg0/seg.log; [ -f $L ] || L=$L.gz
           zcat -f $L | grep -aE '_CK|\[RSV_HOLD\]|\[RSV_WHY\]' | sed 's#/home/[^ ]*##g' > up/lines$I.txt
