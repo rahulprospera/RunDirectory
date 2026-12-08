@@ -92,7 +92,11 @@ jobs:
           mkdir c && cd c && git init -q && git checkout -q -b "${{ inputs.chain }}"
           git config user.name boot-ci; git config user.email boot-ci@localhost
           mkdir -p bin data/reset test/boot_replay conlog save; : > save/.keep   # resume cp's save/latest.sav.gz -- git drops empty dirs
-          cp /mnt/rtlbuild/obj/tb bin/tb; md5sum bin/tb | cut -c1-32 > bin/tb.md5
+          cp /mnt/rtlbuild/obj/tb bin/tb
+          # GitHub refuses files > 100 MB (NC4 FE_HIER tb = 102 MB): strip symbols (the sim and its saves do not need them)
+          if [ $(stat -c%s bin/tb) -gt 95000000 ]; then strip --strip-unneeded bin/tb; echo "tb stripped to $(stat -c%s bin/tb) bytes"; fi
+          [ $(stat -c%s bin/tb) -lt 100000000 ] || { echo "bin/tb $(stat -c%s bin/tb) bytes > GitHub 100 MB limit even stripped"; exit 1; }
+          md5sum bin/tb | cut -c1-32 > bin/tb.md5
           cp ../img/data/reset/restore.hex.gz data/reset/
           cp ../src/test/boot_replay/ci_segment.sh ../src/test/boot_replay/boot_chain.sh test/boot_replay/
           echo "${{ inputs.boot_extra }}" > boot_extra.txt; : > state.txt; : > conlog/con.txt
@@ -100,5 +104,5 @@ jobs:
           cat SRC.txt; echo "tb $(cat bin/tb.md5)"
           git add -A; git commit -q -m "${{ inputs.chain }} init (ci $GITHUB_RUN_ID): $(head -1 SRC.txt | cut -c1-80)"
           git remote add origin "https://x-access-token:${{ secrets.RTL_BOOT_PUSH_TOKEN }}@github.com/rahulprospera/hp_boot_chains.git"
-          git push -q -f origin HEAD:"${{ inputs.chain }}" 2>&1 | sed -E 's#(https://)[^@]*@#\1***@#g'
+          git push -q -f origin HEAD:"${{ inputs.chain }}" 2>&1 | sed -E 's#(https://)[^@]*@#\1***@#g'; [ ${PIPESTATUS[0]} = 0 ] || { echo "PUSH FAILED"; exit 1; }
           echo "pushed ${{ inputs.chain }} -- next: dispatch hpml-boot-resume chain=${{ inputs.chain }}"
