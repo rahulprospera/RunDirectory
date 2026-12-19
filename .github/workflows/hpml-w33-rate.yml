@@ -60,17 +60,17 @@ jobs:
       - name: Tools (node2 mirror)
         run: |
           bash "$RUNNER_TEMP/k/ci/setup.sh" > "$RUNNER_TEMP/setup.log" 2>&1 || { echo "SETUP FAILED"; exit 1; }
-          mv "$RUNNER_TEMP/k" /home/rahultoley/ClaudeWork/wt_w33 && echo "tools ok"
+          mv "$RUNNER_TEMP/k" "$W33H/ClaudeWork/wt_w33" && echo "tools ok"
       - name: Rate
         id: r
         run: |
-          export HOME=/home/rahultoley PATH=/home/rahultoley/bin:/home/rahultoley/.local/bin:$PATH
+          export HOME="$W33H" PATH="$W33H/bin:$W33H/.local/bin:$PATH"
           bash $HOME/ClaudeWork/wt_w33/ci/run_box.sh "${{ inputs.manifest }}" "${{ matrix.box }}" | tail -1
       - name: Results -> private repo
         if: always()
         run: |
           set +e
-          O=/home/rahultoley/ClaudeWork/wt_w33/db/ci_out; B=${{ matrix.box }}; [ -d "$O" ] || mkdir -p "$O"
+          O="${W33H:-$RUNNER_TEMP}/ClaudeWork/wt_w33/db/ci_out"; B=${{ matrix.box }}; [ -d "$O" ] || mkdir -p "$O"
           cp "$RUNNER_TEMP/setup.log" "$O/$B.setup.log" 2>/dev/null
           git clone -q --depth 1 --branch w33-rates \
             "https://x-access-token:${{ secrets.RTL_BOOT_PUSH_TOKEN }}@github.com/${{ env.RES }}.git" r >/dev/null 2>&1 \
