@@ -1,0 +1,86 @@
+name: hpml-w33-rate
+# w33 timing lane (owner 12/19). PUBLIC runner shell, NO RTL HERE: clones the PRIVATE hp_ml_core branch w33ci (rate kit)
+# + one rate-ref branch per box with a read-only token, rates ONE leaf per matrix job placed @303 ps (ASAP7, OpenROAD
+# in the orfs image), pushes the numbers to the PRIVATE results repo, keeps nothing. The public log prints only
+# "box <n> PASS|FAIL|ERROR" -- every tool output goes to files that leave the runner only to the private repo.
+on:
+  workflow_dispatch:
+    inputs:
+      manifest: { description: 'manifest path on branch w33ci (ci/man/*.man)', default: 'ci/man/calib.man' }
+      boxes:    { description: 'JSON list of box ids, or "all"', default: 'all' }
+      kit:      { description: 'hp_ml_core kit branch', default: 'w33ci' }
+permissions: { contents: read }
+concurrency:
+  group: hpml-w33-rate-${{ inputs.manifest }}-${{ inputs.boxes }}
+  cancel-in-progress: false
+env:
+  REPO: rahulprospera/hp_ml_core
+  RES: rahulprospera/hp_boot_chains
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs: { boxes: '${{ steps.p.outputs.boxes }}' }
+    steps:
+      - id: p
+        run: |
+          set +e
+          git clone -q --depth 1 --filter=blob:none --sparse --branch "${{ inputs.kit }}" \
+            "https://x-access-token:${{ secrets.RTL_RUN_TOKEN_MLCORE }}@github.com/${{ env.REPO }}.git" k >/dev/null 2>&1 \
+            || { echo "kit checkout FAILED"; exit 1; }
+          cd k && git sparse-checkout set ci >/dev/null 2>&1
+          if [ '${{ inputs.boxes }}' = all ]; then
+            B=$(grep -vE '^\s*(#|$)' "${{ inputs.manifest }}" | awk '{print $1}' | jq -R . | jq -sc .)
+          else B='${{ inputs.boxes }}'; fi
+          echo "boxes=$B" >> "$GITHUB_OUTPUT"; echo "$(echo "$B" | jq length) boxes"
+  rate:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: { box: '${{ fromJSON(needs.plan.outputs.boxes) }}' }
+    steps:
+      - name: Free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup >/dev/null 2>&1 || true
+          df -h / | tail -1 | awk '{print "free", $4}'
+      - name: Kit + rate ref (private, token masked)
+        run: |
+          set +e
+          git clone -q --depth 1 --branch "${{ inputs.kit }}" \
+            "https://x-access-token:${{ secrets.RTL_RUN_TOKEN_MLCORE }}@github.com/${{ env.REPO }}.git" "$RUNNER_TEMP/k" >/dev/null 2>&1 \
+            || { echo "kit checkout FAILED"; exit 1; }
+          cd "$RUNNER_TEMP/k"
+          REF=$(grep -E "^${{ matrix.box }} " "${{ inputs.manifest }}" | grep -oE 'REF=[^ ]+' | cut -d= -f2)
+          [ -n "$REF" ] || { echo "box ${{ matrix.box }} has no REF"; exit 1; }
+          git fetch -q --depth 1 origin "+refs/heads/$REF:refs/w33ci/$REF" >/dev/null 2>&1 || { echo "ref fetch FAILED"; exit 1; }
+          git remote remove origin
+      - name: Tools (node2 mirror)
+        run: |
+          bash "$RUNNER_TEMP/k/ci/setup.sh" > "$RUNNER_TEMP/setup.log" 2>&1 || { echo "SETUP FAILED"; exit 1; }
+          mv "$RUNNER_TEMP/k" /home/rahultoley/ClaudeWork/wt_w33 && echo "tools ok"
+      - name: Rate
+        id: r
+        run: |
+          export HOME=/home/rahultoley PATH=/home/rahultoley/bin:/home/rahultoley/.local/bin:$PATH
+          bash $HOME/ClaudeWork/wt_w33/ci/run_box.sh "${{ inputs.manifest }}" "${{ matrix.box }}" | tail -1
+      - name: Results -> private repo
+        if: always()
+        run: |
+          set +e
+          O=/home/rahultoley/ClaudeWork/wt_w33/db/ci_out; B=${{ matrix.box }}; [ -d "$O" ] || mkdir -p "$O"
+          cp "$RUNNER_TEMP/setup.log" "$O/$B.setup.log" 2>/dev/null
+          git clone -q --depth 1 --branch w33-rates \
+            "https://x-access-token:${{ secrets.RTL_BOOT_PUSH_TOKEN }}@github.com/${{ env.RES }}.git" r >/dev/null 2>&1 \
+            || { echo "results clone FAILED"; exit 1; }
+          cd r && mkdir -p rows detail logs
+          cp "$O/$B.row.tsv" rows/ 2>/dev/null; cp "$O/$B.detail.txt" detail/ 2>/dev/null
+          tar -czf logs/$B.tgz -C "$O" . 2>/dev/null
+          git -c user.name=w33ci -c user.email=w33ci@noreply add -A >/dev/null 2>&1
+          git -c user.name=w33ci -c user.email=w33ci@noreply commit -qm "box $B run ${{ github.run_id }}" >/dev/null 2>&1
+          for i in 1 2 3 4 5 6 7 8; do
+            git push -q origin HEAD:w33-rates >/dev/null 2>&1 && { echo "pushed"; exit 0; }
+            sleep $((RANDOM % 20 + 5)); git pull -q --rebase origin w33-rates >/dev/null 2>&1
+          done; echo "push FAILED"; exit 1
