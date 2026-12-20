@@ -18,7 +18,7 @@ on:
                                 # This costs seconds.
   workflow_dispatch:
     inputs:
-      branch: { description: 'private branch to run', default: 'edgemx-runtime' }
+      branch: { description: 'private branch to run', default: 'hp-vpu-pipes' }
       sku:    { description: 'SKU', default: 'MACW16_N1' }
       ntest:  { description: 'held-out samples to execute on RTL', default: '25' }
 permissions: { contents: read }

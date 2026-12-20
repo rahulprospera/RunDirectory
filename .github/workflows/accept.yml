@@ -9,7 +9,7 @@ name: accept
 on:
   workflow_dispatch:
     inputs:
-      branch: { description: 'private branch', default: 'edgemx-runtime' }
+      branch: { description: 'private branch', default: 'hp-vpu-pipes' }
       cell:   { description: 'raster | macwide | dual | collision | fabric | all', default: 'all' }
 permissions: { contents: read }
 concurrency: { group: accept, cancel-in-progress: false }

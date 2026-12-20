@@ -46,7 +46,13 @@ jobs:
       - name: Runtime packages (public tools)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libgoogle-perftools-dev zlib1g-dev ccache python3 >/dev/null
+          sudo apt-get install -y -qq libgoogle-perftools-dev zlib1g-dev ccache python3 yosys unzip >/dev/null
+          # sv2v + yosys: the equivalence and area gates need BOTH, and without them exec_gate.sh
+          # reports a hard FAIL ("runner lacks yosys"), not a skip. Version pinned to the one the
+          # box uses, so a CI number and a local number come from the same front end.
+          curl -sSL -o /tmp/sv2v.zip https://github.com/zachjs/sv2v/releases/download/v0.0.13/sv2v-Linux.zip
+          unzip -qo /tmp/sv2v.zip -d /tmp/sv2v && sudo install -m755 "$(find /tmp/sv2v -name sv2v -type f | head -1)" /usr/local/bin/sv2v
+          yosys -V | head -1; sv2v --version | head -1
           echo "cores=$(nproc) mem=$(free -g | awk '/^Mem:/{print $2}')GB disk=$(df -BG --output=avail / | tail -1 | tr -d ' ')"
       - name: Checkout PRIVATE repo (token masked; source never leaves the runner)
         env: { BRANCH: '${{ inputs.branch }}' }
