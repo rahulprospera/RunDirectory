@@ -1,0 +1,80 @@
+name: leaf-flow-job
+# One leafflow job on one runner (called by leaf-flow.yml). PUBLIC shell, NO RTL: prints "job <i> PASS|FAIL|ERROR" only.
+on:
+  workflow_call:
+    inputs:
+      rtl_repo: { type: string, required: true }
+      rtl_ref:  { type: string, required: true }
+      token:    { type: string, required: true }
+      list:     { type: string, required: true }
+      i:        { type: string, required: true }
+      results:  { type: string, required: true }
+      kit:      { type: string, required: true }
+permissions: { contents: read }
+env:
+  KITREPO: rahulprospera/hp_ml_core
+  RES: rahulprospera/hp_boot_chains
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Free disk
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL /usr/local/share/powershell \
+                      /usr/share/swift /usr/local/.ghcup >/dev/null 2>&1 || true
+      - name: Kit + RTL (private, tokens masked)
+        env:
+          T_MLCORE: ${{ secrets.RTL_RUN_TOKEN_MLCORE }}
+          T_RUN1: ${{ secrets.RTL_RUN_TOKEN1 }}
+          T_SECURE: ${{ secrets.RTL_RUN_TOKEN_SECURE }}
+        run: |
+          set +e; cd "$RUNNER_TEMP"
+          git clone -q --depth 1 --branch "${{ inputs.kit }}" "https://x-access-token:$T_MLCORE@github.com/${{ env.KITREPO }}.git" kit >/dev/null 2>&1 \
+            || { echo "kit checkout FAILED"; exit 1; }
+          git -C kit remote remove origin
+          case "${{ inputs.token }}" in MLCORE) T=$T_MLCORE;; SECURE) T=${T_SECURE:-$T_RUN1};; *) T=$T_RUN1;; esac
+          git init -q src && cd src && git remote add origin "https://x-access-token:$T@github.com/${{ inputs.rtl_repo }}.git"
+          git fetch -q --depth 1 origin "${{ inputs.rtl_ref }}" >/dev/null 2>&1 && git checkout -q FETCH_HEAD >/dev/null 2>&1 \
+            || { echo "RTL checkout FAILED"; exit 1; }
+          git remote remove origin
+          echo "ok"
+      - name: Tools
+        run: |
+          bash "$RUNNER_TEMP/kit/leafflow/ci/setup.sh" > "$RUNNER_TEMP/setup.log" 2>&1 || { echo "SETUP FAILED"; exit 1; }
+          echo "tools ok"
+      - name: Results branch (child .libs for compose)
+        env: { T: '${{ secrets.RTL_BOOT_PUSH_TOKEN }}' }
+        run: |
+          set +e; cd "$RUNNER_TEMP"
+          git clone -q --depth 1 --branch "${{ inputs.results }}" "https://x-access-token:$T@github.com/${{ env.RES }}.git" res >/dev/null 2>&1 \
+            || { git clone -q --depth 1 "https://x-access-token:$T@github.com/${{ env.RES }}.git" res >/dev/null 2>&1 && cd res \
+                 && git checkout -q --orphan "${{ inputs.results }}" && git rm -rqf . >/dev/null 2>&1; } || { echo "results clone FAILED"; exit 1; }
+          echo ok
+      - name: Rate
+        run: |
+          set +e; cd "$RUNNER_TEMP"
+          LST="${{ inputs.list }}"; case $LST in kit:*) LF=kit/leafflow/${LST#kit:};; *) LF=src/$LST;; esac
+          J=$(grep -vE '^\s*(#|$)' "$LF" | sed -n "$(( ${{ inputs.i }} + 1 ))p"); D=$(dirname "$LF")
+          case $J in kit:*) JF=kit/leafflow/${J#kit:};; /*) JF=src$J;; *) JF=$D/$J;; esac
+          NAME=$(sed -nE 's/^\s*NAME=("?)([^" ]+)\1.*/\2/p' "$JF" | tail -1)
+          echo "$NAME" > name.txt
+          LF_SRC=$RUNNER_TEMP/src LIBDIR=$RUNNER_TEMP/res bash kit/leafflow/lf.sh "$JF" "$RUNNER_TEMP/out/$NAME" > rate.out 2>&1
+          V=$(awk '{print $2}' rate.out | tail -1); case $V in PASS|FAIL) ;; *) V=ERROR;; esac
+          echo "job ${{ inputs.i }} $V"
+      - name: Results -> private repo
+        if: always()
+        env: { T: '${{ secrets.RTL_BOOT_PUSH_TOKEN }}' }
+        run: |
+          set +e; cd "$RUNNER_TEMP"; NAME=$(cat name.txt 2>/dev/null); [ -n "$NAME" ] || NAME=job${{ inputs.i }}
+          O=out/$NAME; cd res; mkdir -p "$NAME"; rm -f "$NAME"/*
+          for f in row.tsv detail.txt verdict "$NAME.lib" "$NAME.area"; do cp "../$O/$f" "$NAME/" 2>/dev/null; done
+          cp ../rate.out "$NAME/rate.out" 2>/dev/null; cp ../setup.log "$NAME/setup.log" 2>/dev/null
+          tar -czf "$NAME/logs.tgz" -C "../$O" log placed.log unplaced.log g.ys meas.sv 2>/dev/null
+          echo "$NAME ${{ inputs.rtl_repo }} ${{ inputs.rtl_ref }} run ${{ github.run_id }}" > "$NAME/source.txt"
+          git -c user.name=leafflow -c user.email=leafflow@noreply add -A >/dev/null 2>&1
+          git -c user.name=leafflow -c user.email=leafflow@noreply commit -qm "leafflow $NAME run ${{ github.run_id }}" >/dev/null 2>&1
+          for k in 1 2 3 4 5 6 7 8; do
+            git push -q origin "HEAD:${{ inputs.results }}" >/dev/null 2>&1 && { echo "pushed"; exit 0; }
+            sleep $((RANDOM % 20 + 5)); git pull -q --rebase origin "${{ inputs.results }}" >/dev/null 2>&1
+          done; echo "push FAILED"; exit 1
