@@ -1,0 +1,94 @@
+name: fe2-harness
+# FE2 lane (owner/master 12/19): own branch + own key, FE's pattern. run.env names the hp_ml_core branch; the config list
+# lives in that PRIVATE branch (rtl/flow/ci_tools/fe2_ci_configs.txt), so this public repo shows opaque names only.
+on:
+  push:
+    branches: [fe2-harness-ci]
+permissions: { contents: read }
+concurrency: { group: fe2-harness, cancel-in-progress: false }
+env:
+  REPO: rahulprospera/hp_ml_core
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs: { cfgs: "${{ steps.p.outputs.cfgs }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: |
+          set +e; . ./run.env
+          git clone --depth 1 --branch "$BRANCH" \
+            "https://x-access-token:${{ secrets.RTL_RUN_TOKEN_MLCORE }}@github.com/${{ env.REPO }}.git" src 2>e.txt
+          [ $? -eq 0 ] || { sed -E 's#(https://)[^@]*@#\1***@#g' e.txt; exit 1; }
+          python3 -c "import json; L=[l.split('|')[0].strip() for l in open('src/rtl/flow/ci_tools/fe2_ci_configs.txt') if l.strip() and not l.startswith('#')]; print('cfgs='+json.dumps(L))" >> $GITHUB_OUTPUT
+  run:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy: { fail-fast: false, max-parallel: 12, matrix: { w: [2, 4], cfg: "${{ fromJSON(needs.plan.outputs.cfgs) }}" } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache Verilator
+        id: vc
+        uses: actions/cache@v4
+        with: { path: /opt/verilator, key: verilator-v5.048-u2404 }
+      - name: deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq git perl python3 make g++ ccache rsync autoconf flex bison help2man \
+            libfl-dev zlib1g-dev numactl libgoogle-perftools-dev
+      - name: Build Verilator (miss only)
+        if: steps.vc.outputs.cache-hit != 'true'
+        run: |
+          git clone https://github.com/verilator/verilator /tmp/v && cd /tmp/v
+          git checkout v5.048 || git checkout stable
+          autoconf && ./configure --prefix=/opt/verilator && make -j"$(nproc)" && sudo make install
+      - name: Clone private
+        run: |
+          set +e; . ./run.env
+          git clone --depth 1 --branch "$BRANCH" \
+            "https://x-access-token:${{ secrets.RTL_RUN_TOKEN_MLCORE }}@github.com/${{ env.REPO }}.git" src 2>e.txt
+          [ $? -eq 0 ] || { sed -E 's#(https://)[^@]*@#\1***@#g' e.txt; exit 1; }
+      - name: Harness ${{ matrix.cfg }} W=${{ matrix.w }}
+        run: |
+          set +e; . ./run.env
+          IFS='|' read -r _n FEH_JSON FEH_DEFS FEH_PLUS < <(grep -E "^\s*${{ matrix.cfg }}\s*\|" src/rtl/flow/ci_tools/fe2_ci_configs.txt | head -1)
+          FEH_JSON=$(echo $FEH_JSON); FEH_DEFS=$(echo $FEH_DEFS); FEH_PLUS=$(echo $FEH_PLUS)
+          export FEH_JSON FEH_DEFS FEH_PLUS
+          export PATH=/opt/verilator/bin:$PATH
+          cd src/rtl && bash flow/ci_tools/fe_harness_ci.sh ${{ matrix.w }} /tmp/out > /tmp/console.txt 2>&1
+          rc=$?; cp /tmp/console.txt /tmp/out/ 2>/dev/null; echo "W=${{ matrix.w }} rc=$rc (results in the encrypted bundle)"
+      - name: Encrypt results
+        if: always()
+        run: |
+          cat > /tmp/pub.pem <<'PUBKEY'
+          -----BEGIN PUBLIC KEY-----
+          MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAvjcNkwJOE2Mv3A3Bx3Ma
+          sVd+MD/8/EGeplrwD6D5yC+6ET/Kq+ccsAG27OFZse0gGqocQd05VwjqRXVe09EU
+          58g8PYHchdVrw68mAehGpJBmdqteYAqBcHx79Ufq9OTHK0BumAcscFDS38/NkO4C
+          0qTm/8JHRFkVW+3Shh1C3T29A5mnOAUAwKK/miYq2YmjCcYQ3FuTLAbB7nDADCYg
+          zzjNGc0qspBpZQGvRKNeiuTaz2KXxmgZ+oS+SehGatFxO4P9XtikMI8QbM4i3lB+
+          roU+a1W4n3mjP9eDah62Fmx1YNZHkFqXk8Tv5dLUzgWYA+/4rllvWvCm6yswFRQU
+          HMog3KV9so+dOBSR4gXyrF7FooTXxCrhEusdHhPUBbHBJZIDaeHnxBqBbxHplgk6
+          LAOgYh42FiIiEEVenxZz9C6dD68ScUKe1zK/QpaRtqUDOO3fQTxcH+HPW3AwKuep
+          FBVNrauIO6pfx6pJATGGotn4cPrtZX6duXSwi0Ro36MX16ji/2Z96f0nXZNqzaad
+          8QM47ti2T3Ua4UQmS7vDAUaSMa2wd03MuqetxmeHpFeTLAGWSYmSHd4JHPRrNhbu
+          Io7nlbAdPfg7UR/piui9HpV3sb03a7jyONLVRrl8QpQEExg1Bcr8k3nyPExINEqN
+          mRONzCF394bFXFR1dDirGGUCAwEAAQ==
+          -----END PUBLIC KEY-----
+          PUBKEY
+          sed -i 's/^ *//' /tmp/pub.pem
+          mkdir -p /tmp/out; cp run.env /tmp/out/
+          cd /tmp && tar czf out.tgz out
+          export K=$(openssl rand -hex 32)
+          openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:K -in out.tgz -out res.enc
+          printf %s "$K" | openssl pkeyutl -encrypt -pubin -inkey pub.pem -pkeyopt rsa_padding_mode:oaep -out key.enc
+          unset K; rm -rf out.tgz out console.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fe2-harness-${{ matrix.cfg }}-w${{ matrix.w }}
+          path: |
+            /tmp/res.enc
+            /tmp/key.enc
+          retention-days: 14
