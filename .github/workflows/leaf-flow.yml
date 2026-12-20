@@ -1,0 +1,76 @@
+name: leaf-flow
+# Project-neutral LEAF-BASED timing flow (w33 kit "leafflow", owner 12/20). PUBLIC runner shell, NO RTL HERE.
+# Any project (hp_ml_core, VPU, secure, ...) rates its modules PLACED on ASAP7 inside a measurement wrapper, gets the
+# logic-only number + class + violator table, builds .libs of passing leaves (CHAR=1) and COMPOSES parents with those
+# .libs (BOXES=) and memories as .libs (MEMS=). Kit + README: private rahulprospera/hp_ml_core branch w33ci, leafflow/.
+#   * the private RTL repo is cloned at runtime with a read-only token; the kit with RTL_RUN_TOKEN_MLCORE;
+#   * job files + lists live in YOUR repo (inputs.leaves / inputs.compose = list files: one job path per line);
+#   * every result goes ONLY to the private results repo (hp_boot_chains, branch inputs.results): <NAME>/row.tsv,
+#     detail.txt, <NAME>.lib/.area (CHAR), logs.tgz.  The public log prints "job <i> PASS|FAIL|ERROR" and nothing else.
+# Run:   gh workflow run leaf-flow.yml -R rahulprospera/RunDirectory -f rtl_repo=rahulprospera/hp_vpu \
+#          -f rtl_ref=<branch|sha> -f token=RUN1 -f leaves=timing/lf/leaves.list -f compose=timing/lf/compose.list -f results=lf-vpu
+# Reuse: jobs: { lf: { uses: ./.github/workflows/leaf-flow.yml, with: {...same inputs...}, secrets: inherit } }
+on:
+  workflow_dispatch:
+    inputs:
+      rtl_repo: { description: 'private RTL repo owner/name', default: 'rahulprospera/hp_ml_core' }
+      rtl_ref:  { description: 'branch, tag or full sha', required: true }
+      token:    { description: 'RTL read token: MLCORE | RUN1 | SECURE', default: 'MLCORE' }
+      leaves:   { description: 'list file in the RTL repo (one job file per line); "kit:" prefix = from the kit', required: true }
+      compose:  { description: 'list file of compose jobs, run after leaves ("-" = none)', default: '-' }
+      results:  { description: 'results branch in rahulprospera/hp_boot_chains', default: 'leafflow' }
+      kit:      { description: 'kit branch on hp_ml_core', default: 'w33ci' }
+  workflow_call:
+    inputs:
+      rtl_repo: { type: string, default: 'rahulprospera/hp_ml_core' }
+      rtl_ref:  { type: string, required: true }
+      token:    { type: string, default: 'MLCORE' }
+      leaves:   { type: string, required: true }
+      compose:  { type: string, default: '-' }
+      results:  { type: string, default: 'leafflow' }
+      kit:      { type: string, default: 'w33ci' }
+permissions: { contents: read }
+env:
+  KITREPO: rahulprospera/hp_ml_core
+  RES: rahulprospera/hp_boot_chains
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs: { leaves: '${{ steps.p.outputs.leaves }}', compose: '${{ steps.p.outputs.compose }}' }
+    steps:
+      - id: p
+        env:
+          T_MLCORE: ${{ secrets.RTL_RUN_TOKEN_MLCORE }}
+          T_RUN1: ${{ secrets.RTL_RUN_TOKEN1 }}
+          T_SECURE: ${{ secrets.RTL_RUN_TOKEN_SECURE }}
+        run: |
+          set +e
+          case "${{ inputs.token }}" in MLCORE) T=$T_MLCORE;; SECURE) T=${T_SECURE:-$T_RUN1};; *) T=$T_RUN1;; esac
+          git init -q s && cd s && git remote add origin "https://x-access-token:$T@github.com/${{ inputs.rtl_repo }}.git"
+          git fetch -q --depth 1 origin "${{ inputs.rtl_ref }}" >/dev/null 2>&1 && git checkout -q FETCH_HEAD >/dev/null 2>&1 \
+            || { echo "RTL checkout FAILED"; exit 1; }
+          cnt() { [ "$1" = - ] && { echo '[]'; return; }; case $1 in kit:*) echo '__KIT__';; *) [ -f "$1" ] || { echo ERR; return; }
+                  n=$(grep -cvE '^\s*(#|$)' "$1"); seq 0 $((n-1)) | jq -sc .;; esac; }
+          LV=$(cnt "${{ inputs.leaves }}"); CP=$(cnt "${{ inputs.compose }}")
+          if [ "$LV" = __KIT__ ] || [ "$CP" = __KIT__ ]; then
+            git clone -q --depth 1 --branch "${{ inputs.kit }}" "https://x-access-token:$T_MLCORE@github.com/${{ env.KITREPO }}.git" ../k >/dev/null 2>&1 || { echo "kit FAILED"; exit 1; }
+            kc() { case $1 in kit:*) f=../k/leafflow/${1#kit:}; n=$(grep -cvE '^\s*(#|$)' "$f"); seq 0 $((n-1)) | jq -sc .;; *) cnt "$1";; esac; }
+            LV=$(kc "${{ inputs.leaves }}"); CP=$(kc "${{ inputs.compose }}")
+          fi
+          [ "$LV" = ERR ] || [ "$CP" = ERR ] && { echo "list file missing"; exit 1; }
+          echo "leaves=$LV" >> "$GITHUB_OUTPUT"; echo "compose=$CP" >> "$GITHUB_OUTPUT"
+          echo "$(echo "$LV" | jq length) leaf jobs, $(echo "$CP" | jq length) compose jobs"
+  leaves:
+    needs: plan
+    if: needs.plan.outputs.leaves != '[]'
+    strategy: { fail-fast: false, max-parallel: 20, matrix: { i: '${{ fromJSON(needs.plan.outputs.leaves) }}' } }
+    uses: ./.github/workflows/leaf-flow-job.yml
+    with: { rtl_repo: '${{ inputs.rtl_repo }}', rtl_ref: '${{ inputs.rtl_ref }}', token: '${{ inputs.token }}', list: '${{ inputs.leaves }}', i: '${{ matrix.i }}', results: '${{ inputs.results }}', kit: '${{ inputs.kit }}' }
+    secrets: inherit
+  compose:
+    needs: [plan, leaves]
+    if: always() && needs.plan.outputs.compose != '[]' && needs.plan.result == 'success'
+    strategy: { fail-fast: false, max-parallel: 20, matrix: { i: '${{ fromJSON(needs.plan.outputs.compose) }}' } }
+    uses: ./.github/workflows/leaf-flow-job.yml
+    with: { rtl_repo: '${{ inputs.rtl_repo }}', rtl_ref: '${{ inputs.rtl_ref }}', token: '${{ inputs.token }}', list: '${{ inputs.compose }}', i: '${{ matrix.i }}', results: '${{ inputs.results }}', kit: '${{ inputs.kit }}' }
+    secrets: inherit
