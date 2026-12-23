@@ -118,18 +118,22 @@ jobs:
           if [[ "${{ inputs.suite }}" == 1h* ]]; then
             one1(){ k=$1; L=/tmp/run1_$k.log
               if [ $k = cm1 ]; then nm=cm1; ar="+maxcyc=4000000 +l2u +mlat=0 +mjit=0 +ldorc"; ref=tb/progs/build/cm1.ref; rr=tb/progs/build/cm1.rtl.retire
-              else nm=kern/$k; if [ -f tb/progs/build/kern/ntrap.tsv ]; then nt=$(awk -v k=$k '$1==k{print $2}' tb/progs/build/kern/ntrap.tsv); else nt=$(grep -c '^core *0: exception' tb/progs/build/kern/$k.spike 2>/dev/null); fi; ar="+ntrap=$nt"; ref=tb/progs/build/kern/$k.ref; rr=tb/progs/build/kern/$k.rtl.retire; fi
+              else nm=kern/$k; if [ -f tb/progs/build/kern/ntrap.tsv ]; then nt=$(awk -v k=$k '$1==k{print $2}' tb/progs/build/kern/ntrap.tsv); else nt=$(grep -c '^core *0: exception' tb/progs/build/kern/$k.spike 2>/dev/null); fi; ar="+ntrap=$nt"
+                [ "$nt" = any ] && ar="+ntrap=100000 +ntrap_short_off"; [ "$nt" = none ] && ar=""   # gate gen_run.sh: no .ntrap -> no +ntrap; "any" = timing-dependent; ref=tb/progs/build/kern/$k.ref; rr=tb/progs/build/kern/$k.rtl.retire; fi
               timeout 3600 /mnt/rtlbuild/q/tb +name=$nm $ar > $L 2>&1; trc=$?
               st=$(grep -oE 'self-test [A-Z]+' $L | head -1 | cut -d' ' -f2); cyc=$(grep -m1 -E '^  cycles ' $L | awk '{print $2}')
-              dv=$(python3 flow/diff_retire.py $ref $rr 2>&1 | grep -oE 'CLEAN|MISMATCH|LENGTH MISMATCH|ERROR' | head -1)
+              dv=$(python3 flow/diff_retire.py $ref $rr 2>&1 | grep -oE 'CLEAN|MISMATCH|LENGTH MISMATCH|ERROR' | head -1); [ -f $ref ] || dv=NOREF   # NOREF = self-check kernel (gate kr.sh)
               ok=FAIL; [ "$st" = PASS ] && ok=PASS
               ck=$(grep -E 'FAIL [A-Z0-9_]+_CK' $L | grep -vc 'FAIL LHW_CK')
               printf "%-18s %-4s self-test=%-5s cyc=%-9s tb_rc=%-3s spike=%-15s CK=%s\n" $k $ok "${st:-NONE}" "${cyc:--}" "$trc" "${dv:-none}" "$ck"
               [ $ok = PASS ] || grep -m3 -E '^(FAIL|%Error|%Fatal|ERROR)|[Aa]ssert|wall-clock|L1RTL' $L | cut -c1-150 | sed "s/^/    $k: /"; }
             export -f one1
-            ( for r in tb/progs/build/kern/t*.ref; do basename $r .ref; done; echo cm1 ) | xargs -P 3 -I{} bash -c 'one1 {}' | sort > /tmp/tab
+            # 1hall + gate images (l2u 12/23): every image the ref ships (gate kb: t/k/p/r/f kernels, H included), judged as gate kr.sh
+            if [ "${{ inputs.suite }}" = 1hall ] && [ -f tb/progs/build/kern/ntrap.tsv ]; then KL=$(cd tb/progs/build/kern && ls *.hex | sed 's/\.hex$//')
+            else KL=$(for r in tb/progs/build/kern/t*.ref; do basename $r .ref; done); fi
+            ( echo "$KL"; echo cm1 ) | xargs -P 3 -I{} bash -c 'one1 {}' | sort > /tmp/tab
             cat /tmp/tab
-            p=$(grep -c ' PASS ' /tmp/tab); n=$(wc -l < /tmp/tab); c=$(grep -c 'spike=CLEAN' /tmp/tab)
+            p=$(grep -c ' PASS ' /tmp/tab); n=$(wc -l < /tmp/tab); c=$(grep -cE 'spike=(CLEAN|NOREF)' /tmp/tab)
             echo "known non-CLEAN on the 1-hart milestone (mem_model AND L1RTL): t22 t25 t27 t39 t62_cen t70"
             { echo "## 1h suite NCORE=${{ inputs.ncore }} ${{ inputs.defines }}: self-test PASS $p / $n, Spike CLEAN $c"; echo '```'; cat /tmp/tab; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             echo "RUNS $n / PASS $p / CLEAN $c"; [ "$p" = "$n" ]; exit $?
