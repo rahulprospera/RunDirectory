@@ -76,13 +76,14 @@ jobs:
             # PREBUILT IMAGES (l2u 12/22, master): a ref that carries ci_img/1h/ (the gate's cm1 hex/meta/ref/refmem, t-kernel
             # images, ntrap.tsv) runs THOSE bytes -- the runner's gcc builds another cm1 image (run 51191956738: 374762 retired vs
             # meta 308949, "did not complete" at 481105), so CI cycles only equal local cycles on the same image. No such dir = old path.
-            if [ -d ../ci_img/1h ]; then
-              mkdir -p tb/progs/build/kern; cp ../ci_img/1h/cm1.* tb/progs/build/; cp ../ci_img/1h/kern/* tb/progs/build/kern/
-              cp ../ci_img/1h/ntrap.tsv tb/progs/build/kern/ntrap.tsv
-              (cd ../ci_img/1h && md5sum -c --quiet MD5SUMS) && echo "PREBUILT images (ci_img/1h), md5 OK: cm1 $(md5sum tb/progs/build/cm1.hex | cut -c1-12)"
-            else
-              bash tb/progs/build_kern.sh $K1 > /tmp/kb.log 2>&1 || true; bash tb/progs/build_cm.sh 1 >> /tmp/kb.log 2>&1 || true
-            fi
+            # t-kernels are NOT compiler-bound (same cycles from runner-built images, run 51211746150): built here as before,
+            # unless the ref ships ci_img/1h/kern (then also ci_img/1h/ntrap.tsv). cm1 IS: prebuilt when ci_img/1h/cm1.hex exists.
+            if [ -d ../ci_img/1h/kern ]; then mkdir -p tb/progs/build/kern; cp ../ci_img/1h/kern/* tb/progs/build/kern/; cp ../ci_img/1h/ntrap.tsv tb/progs/build/kern/ntrap.tsv
+            else bash tb/progs/build_kern.sh $K1 > /tmp/kb.log 2>&1 || true; fi
+            if [ -f ../ci_img/1h/cm1.hex ]; then
+              mkdir -p tb/progs/build; cp ../ci_img/1h/cm1.* tb/progs/build/
+              (cd ../ci_img/1h && md5sum -c --quiet MD5SUMS) && echo "PREBUILT cm1 image (ci_img/1h), md5 OK: $(md5sum tb/progs/build/cm1.hex | cut -c1-12)"
+            else bash tb/progs/build_cm.sh 1 >> /tmp/kb.log 2>&1 || true; fi
             n=$(ls tb/progs/build/kern/t*.ref 2>/dev/null | wc -l); echo "1h images: $n t-kernels + cm1 $([ -s tb/progs/build/cm1.hex ] && echo yes || echo NO)"
             exit 0
           fi
