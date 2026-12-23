@@ -122,7 +122,7 @@ jobs:
                 [ "$nt" = any ] && ar="+ntrap=100000 +ntrap_short_off"; [ "$nt" = none ] && ar=""; ref=tb/progs/build/kern/$k.ref; rr=tb/progs/build/kern/$k.rtl.retire; fi   # gate gen_run.sh: no .ntrap -> no +ntrap; "any" = timing-dependent
               timeout 3600 /mnt/rtlbuild/q/tb +name=$nm $ar > $L 2>&1; trc=$?
               st=$(grep -oE 'self-test [A-Z]+' $L | head -1 | cut -d' ' -f2); cyc=$(grep -m1 -E '^  cycles ' $L | awk '{print $2}')
-              DR=flow/diff_retire.py; [ -f ../ci_img/1h/diff_retire.py ] && DR=../ci_img/1h/diff_retire.py   # gate copy: drops the halt-loop tail (kr.sh judge)
+              DR=flow/diff_retire.py; [ -f ../ci_img/1h/diff_retire.py ] && cp flow/rv_strip.py ../ci_img/1h/ && DR=../ci_img/1h/diff_retire.py   # gate copy: drops the halt-loop tail (kr.sh judge)
               dv=$(python3 $DR $ref $rr 2>&1 | grep -oE 'CLEAN|MISMATCH|LENGTH MISMATCH|ERROR' | head -1); [ -f $ref ] || dv=NOREF   # NOREF = self-check kernel (gate kr.sh)
               ok=FAIL; [ "$st" = PASS ] && ok=PASS
               ck=$(grep -E 'FAIL [A-Z0-9_]+_CK' $L | grep -vc 'FAIL LHW_CK')
