@@ -131,6 +131,13 @@ jobs:
             echo "RUNS $n / PASS $p / CLEAN $c"; [ "$p" = "$n" ]; exit $?
           fi
           d=dual; [ "${{ inputs.ncore }}" != 2 ] && d=quad
+          # CK n per kernel, even on PASS (master/owner 12/23: CI alone judges NC landings): checker fires by NAME and
+          # count -- verdict-only (names + counts, no RTL / traces).  A line counts once: its first X_CK token, else
+          # %Error / %Fatal.  LEAN_BFT summary lines carry "%Error" in their text and are skipped (as gate kr.sh).
+          ckc(){ grep -av LEAN_BFT "$1" | grep -aE 'FAIL [A-Z0-9_]*_CK|^ *[A-Z0-9_]+_CK FAIL|^ *[A-Z0-9_]+_CK [^ ]+ t=|%Error|%Fatal|Assertion failed' |
+            awk '{ if (match($0, /[A-Z][A-Z0-9_]*_CK/)) n = substr($0, RSTART, RLENGTH); else if ($0 ~ /%Fatal/) n = "%Fatal"; else n = "%Error"; c[n]++; t++ }
+                 END { s = ""; for (k in c) s = s k ":" c[k] " "; printf "CK %d%s%s", t + 0, (t ? " " : ""), s }' | sed 's/ $//'; }
+          export -f ckc
           one(){ k=$1; L=/tmp/run_$k.log
             timeout ${{ inputs.wall }} /mnt/rtlbuild/q/tb +name=$2/$k +maxcyc=$3 ${{ inputs.plusargs }} > $L 2>&1; trc=$?
             st=$(grep -oE 'self-test [A-Z]+' $L | head -1 | cut -d' ' -f2); cyc=$(grep -m1 -E '^  cycles ' $L | awk '{print $2}')
@@ -141,7 +148,7 @@ jobs:
             ok=FAIL; [ "$st" = PASS ] && [ "$drc" = 0 ] && [ -n "$v" ] && [ "$cf" = 0 ] && ok=PASS
             [ $trc = 124 ] && ok=TIMEOUT   # WO-171: wall-clock kill, NOT a cycle verdict
             v="clean: ${v:-none} diff_rc=$drc coh_fail=$cf ${ci:-cohinv=none}"
-            printf "%-15s %-4s self-test=%-5s cyc=%-9s tb_rc=%-3s %s\n" $k $ok "${st:-NONE}" "${cyc:--}" "$trc" "$v"
+            printf "%-15s %-4s self-test=%-5s cyc=%-9s tb_rc=%-3s %s | %s\n" $k $ok "${st:-NONE}" "${cyc:--}" "$trc" "$v" "$(ckc $L)"
             # a FAIL says WHY in the bench's own words (its FAIL/fatal lines, 3 max, 150 chars) -- no RTL, no traces
             [ $ok = TIMEOUT ] && echo "    $k: WALL-CLOCK TIMEOUT (${{ inputs.wall }} s, killed by timeout; not a hang verdict -- rerun with par=1 or a larger wall)"
             [ $ok = PASS ] || [ $ok = TIMEOUT ] || grep -m3 -E '^(FAIL|%Error|%Fatal|ERROR)|[Aa]ssert|wall-clock|L1RTL|^COH_INV |COH_[A-Z0-9]+_CK' $L | cut -c1-150 | sed "s/^/    $k: /"; }
@@ -149,8 +156,9 @@ jobs:
           for k in ${{ inputs.kernels }}; do echo "$k $d ${{ inputs.maxcyc }}"; done | xargs -P ${{ inputs.par }} -L1 bash -c 'one $0 $1 $2' | sort > /tmp/tab
           cat /tmp/tab
           p=$(grep -c ' PASS ' /tmp/tab); n=$(echo ${{ inputs.kernels }} | wc -w)
-          { echo "## NCORE=${{ inputs.ncore }} on ${{ inputs.branch }}: PASS $p / $n"; echo '```'; cat /tmp/tab; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-          echo "RUNS $n / PASS $p"; [ "$p" = "$n" ]
+          ckl=$(grep -vE '\| CK 0$' /tmp/tab | grep -E '\| CK [0-9]+' | awk '{print $1}' | tr '\n' ' '); ckn=$(echo $ckl | wc -w)
+          { echo "## NCORE=${{ inputs.ncore }} on ${{ inputs.branch }}: PASS $p / $n, CK>0 $ckn"; echo '```'; cat /tmp/tab; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "RUNS $n / PASS $p / CK>0 $ckn: $ckl"; [ "$p" = "$n" ]
       - name: Keep every kernel log (debug)
         if: always()
         run: |
