@@ -119,7 +119,7 @@ jobs:
             one1(){ k=$1; L=/tmp/run1_$k.log
               if [ $k = cm1 ]; then nm=cm1; ar="+maxcyc=4000000 +l2u +mlat=0 +mjit=0 +ldorc"; ref=tb/progs/build/cm1.ref; rr=tb/progs/build/cm1.rtl.retire
               else nm=kern/$k; if [ -f tb/progs/build/kern/ntrap.tsv ]; then nt=$(awk -v k=$k '$1==k{print $2}' tb/progs/build/kern/ntrap.tsv); else nt=$(grep -c '^core *0: exception' tb/progs/build/kern/$k.spike 2>/dev/null); fi; ar="+ntrap=$nt"
-                [ "$nt" = any ] && ar="+ntrap=100000 +ntrap_short_off"; [ "$nt" = none ] && ar=""   # gate gen_run.sh: no .ntrap -> no +ntrap; "any" = timing-dependent; ref=tb/progs/build/kern/$k.ref; rr=tb/progs/build/kern/$k.rtl.retire; fi
+                [ "$nt" = any ] && ar="+ntrap=100000 +ntrap_short_off"; [ "$nt" = none ] && ar=""; ref=tb/progs/build/kern/$k.ref; rr=tb/progs/build/kern/$k.rtl.retire; fi   # gate gen_run.sh: no .ntrap -> no +ntrap; "any" = timing-dependent
               timeout 3600 /mnt/rtlbuild/q/tb +name=$nm $ar > $L 2>&1; trc=$?
               st=$(grep -oE 'self-test [A-Z]+' $L | head -1 | cut -d' ' -f2); cyc=$(grep -m1 -E '^  cycles ' $L | awk '{print $2}')
               dv=$(python3 flow/diff_retire.py $ref $rr 2>&1 | grep -oE 'CLEAN|MISMATCH|LENGTH MISMATCH|ERROR' | head -1); [ -f $ref ] || dv=NOREF   # NOREF = self-check kernel (gate kr.sh)
