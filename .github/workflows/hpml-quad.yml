@@ -82,7 +82,8 @@ jobs:
             else bash tb/progs/build_kern.sh $K1 > /tmp/kb.log 2>&1 || true; fi
             if [ -f ../ci_img/1h/cm1.hex ]; then
               mkdir -p tb/progs/build; cp ../ci_img/1h/cm1.* tb/progs/build/
-              (cd ../ci_img/1h && md5sum -c --quiet MD5SUMS) && echo "PREBUILT cm1 image (ci_img/1h), md5 OK: $(md5sum tb/progs/build/cm1.hex | cut -c1-12)"
+              (cd ../ci_img/1h && md5sum -c --quiet MD5SUMS) || { echo "PREBUILT md5 FAIL"; exit 1; }
+              echo "PREBUILT cm1 image (ci_img/1h), md5 OK: $(md5sum tb/progs/build/cm1.hex | cut -c1-12)"
             else bash tb/progs/build_cm.sh 1 >> /tmp/kb.log 2>&1 || true; fi
             n=$(ls tb/progs/build/kern/t*.ref 2>/dev/null | wc -l); echo "1h images: $n t-kernels + cm1 $([ -s tb/progs/build/cm1.hex ] && echo yes || echo NO)"
             exit 0
