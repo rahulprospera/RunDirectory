@@ -18,7 +18,7 @@ on:
       plusargs: { description: 'debug: extra sim plusargs for every 2h-suite kernel (e.g. +l1hktrace +cohtr); every kernel log is kept as an artifact', default: '' }
       par:     { description: 'kernels run side by side (xargs -P); use 1 for long 4-hart lock kernels (WO-171)', default: '3' }
       wall:    { description: 'per-kernel wall-clock limit, seconds; a kill prints TIMEOUT, never FAIL (WO-171)', default: '2400' }
-      suite:   { description: '2h = N-hart d/q kernels (build_2h); 1h = the 1-hart t-kernel ladder + cm1 (build_kern, diff_retire) -- the integ-l1 1-hart milestone set', default: '2h' }
+      suite:   { description: '2h = N-hart d/q kernels (build_2h); 1h = the 1-hart t-kernel ladder + cm1 (build_kern, diff_retire) -- the integ-l1 1-hart milestone set; 1hall = every t-kernel in tb/progs + cm1', default: '2h' }
 permissions: { contents: read }
 concurrency: { group: 'hpml-quad-${{ inputs.branch }}-n${{ inputs.ncore }}-${{ inputs.hier }}-${{ inputs.defines }}', cancel-in-progress: false }
 env:
@@ -71,8 +71,10 @@ jobs:
         run: |
           export PATH=/opt/spike/bin:$PATH
           cd src/rtl
-          if [ "${{ inputs.suite }}" = 1h ]; then
+          if [[ "${{ inputs.suite }}" == 1h* ]]; then
             K1="t20_csr_legal t22_time_rate t24_meip t25_fence_io t26_fault_ctlcsr t27_mtime_agree t28_mret_sv39 t29_sv39_highva t30_st_ld_ret t31_line_merge t32_ldhp_drain t33_cold_line t34_wcb_churn t35_ff_mispredict t39_h_csr t40_h_vmode t41_h_priv t42_priv_tsr t44_h_cnt t45_h_gstage t46_h_gstage2 t47_h_gad t48_h_time t49_h_hlv t50_mprv t51_h_mprv t53_pf_jal_wedge t54_h_vsad_g t55_h_gsuper t56_h_hfence t57_h_vinst t59_h_gtval t60_h_mxr t61_amo_pf t62_cen t62_h_cen t63_clint_rd2 t63_csrdlv t64_sc_wport t65_br_badf3 t66_sc_fail t70_medeleg_warl t71_sysrsv"
+            # 1hall (l2u 12/23, owner: functionally clean on RISC-V coverage): EVERY 1-hart t-kernel in tb/progs, H ones included
+            [ "${{ inputs.suite }}" = 1hall ] && K1=$(cd tb/progs && ls t[0-9]*.S | sed 's/\.S$//' | tr '\n' ' ')
             # PREBUILT IMAGES (l2u 12/22, master): a ref that carries ci_img/1h/ (the gate's cm1 hex/meta/ref/refmem, t-kernel
             # images, ntrap.tsv) runs THOSE bytes -- the runner's gcc builds another cm1 image (run 51191956738: 374762 retired vs
             # meta 308949, "did not complete" at 481105), so CI cycles only equal local cycles on the same image. No such dir = old path.
@@ -112,7 +114,7 @@ jobs:
       - name: Run every kernel, judge every hart
         run: |
           cd src/rtl
-          if [ "${{ inputs.suite }}" = 1h ]; then
+          if [[ "${{ inputs.suite }}" == 1h* ]]; then
             one1(){ k=$1; L=/tmp/run1_$k.log
               if [ $k = cm1 ]; then nm=cm1; ar="+maxcyc=4000000 +l2u +mlat=0 +mjit=0 +ldorc"; ref=tb/progs/build/cm1.ref; rr=tb/progs/build/cm1.rtl.retire
               else nm=kern/$k; if [ -f tb/progs/build/kern/ntrap.tsv ]; then nt=$(awk -v k=$k '$1==k{print $2}' tb/progs/build/kern/ntrap.tsv); else nt=$(grep -ciE 'exception|trap_|interrupt' tb/progs/build/kern/$k.spike 2>/dev/null); fi; ar="+ntrap=$nt"; ref=tb/progs/build/kern/$k.ref; rr=tb/progs/build/kern/$k.rtl.retire; fi
@@ -120,7 +122,8 @@ jobs:
               st=$(grep -oE 'self-test [A-Z]+' $L | head -1 | cut -d' ' -f2); cyc=$(grep -m1 -E '^  cycles ' $L | awk '{print $2}')
               dv=$(python3 flow/diff_retire.py $ref $rr 2>&1 | grep -oE 'CLEAN|MISMATCH|LENGTH MISMATCH|ERROR' | head -1)
               ok=FAIL; [ "$st" = PASS ] && ok=PASS
-              printf "%-18s %-4s self-test=%-5s cyc=%-9s tb_rc=%-3s spike=%s\n" $k $ok "${st:-NONE}" "${cyc:--}" "$trc" "${dv:-none}"
+              ck=$(grep -cE '_CK .*FAIL|_CK FAIL' $L)
+              printf "%-18s %-4s self-test=%-5s cyc=%-9s tb_rc=%-3s spike=%-15s CK=%s\n" $k $ok "${st:-NONE}" "${cyc:--}" "$trc" "${dv:-none}" "$ck"
               [ $ok = PASS ] || grep -m3 -E '^(FAIL|%Error|%Fatal|ERROR)|[Aa]ssert|wall-clock|L1RTL' $L | cut -c1-150 | sed "s/^/    $k: /"; }
             export -f one1
             ( for r in tb/progs/build/kern/t*.ref; do basename $r .ref; done; echo cm1 ) | xargs -P 3 -I{} bash -c 'one1 {}' | sort > /tmp/tab
