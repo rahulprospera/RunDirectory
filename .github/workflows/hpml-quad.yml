@@ -135,7 +135,7 @@ jobs:
             else KL=$(for r in tb/progs/build/kern/t*.ref; do basename $r .ref; done); fi
             ( echo "$KL"; echo cm1 ) | xargs -P 3 -I{} bash -c 'one1 {}' | sort > /tmp/tab
             cat /tmp/tab
-            p=$(grep -c ' PASS ' /tmp/tab); n=$(wc -l < /tmp/tab); c=$(grep -cE 'spike=(CLEAN|NOREF)' /tmp/tab)
+            p=$(grep -c ' PASS ' /tmp/tab); n=$(grep -c ' self-test=' /tmp/tab); c=$(grep -cE 'spike=(CLEAN|NOREF)' /tmp/tab)   # n = kernel rows only (the indented FAIL-detail lines are not kernels: run 51564384719 read 194 for 190)
             echo "known non-CLEAN on the 1-hart milestone (mem_model AND L1RTL): t22 t25 t27 t39 t62_cen t70"
             { echo "## 1h suite NCORE=${{ inputs.ncore }} ${{ inputs.defines }}: self-test PASS $p / $n, Spike CLEAN $c"; echo '```'; cat /tmp/tab; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             echo "RUNS $n / PASS $p / CLEAN $c"; [ "$p" = "$n" ]; exit $?
