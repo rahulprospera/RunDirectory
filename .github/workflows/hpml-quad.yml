@@ -104,7 +104,7 @@ jobs:
           s=$(date +%s)
           # -j 1: the 2-hart C++ compile is ~6.5 GB per job (boot-replay OOM, run 44225047847)
           verilator --binary --timing -Wall -Wno-fatal -Werror-WIDTHEXPAND -Werror-WIDTHTRUNC -Werror-PINMISSING \
-            $H +define+HPML_HEXT=1 +define+HPML_NCORE=${{ inputs.ncore }} ${{ inputs.defines }} \
+            $H +define+HPML_NCORE=${{ inputs.ncore }} ${{ inputs.defines }} \
             -j 1 --top-module tb_m5_program -y prim -y atoms -y leaves -y cluster -y tb -y top \
             --Mdir /mnt/rtlbuild/q -o tb tb/tb_m5_program.sv > /tmp/build.log 2>&1
           rc=$?
