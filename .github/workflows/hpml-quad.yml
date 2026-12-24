@@ -122,13 +122,14 @@ jobs:
                 [ "$nt" = any ] && ar="+ntrap=100000 +ntrap_short_off"; [ "$nt" = none ] && ar=""; ref=tb/progs/build/kern/$k.ref; rr=tb/progs/build/kern/$k.rtl.retire; fi   # gate gen_run.sh: no .ntrap -> no +ntrap; "any" = timing-dependent
               timeout 3600 /mnt/rtlbuild/q/tb +name=$nm $ar > $L 2>&1; trc=$?
               st=$(grep -oE 'self-test [A-Z]+' $L | head -1 | cut -d' ' -f2); cyc=$(grep -m1 -E '^  cycles ' $L | awk '{print $2}')
-              DR=flow/diff_retire.py; [ -f ../ci_img/1h/diff_retire.py ] && cp flow/rv_strip.py ../ci_img/1h/ && DR=../ci_img/1h/diff_retire.py   # gate copy: drops the halt-loop tail (kr.sh judge)
+              DR=flow/diff_retire.py; [ -f ../ci_img/1h/diff_retire.py ] && [ -f ../ci_img/1h/rv_strip.py ] && DR=../ci_img/1h/diff_retire.py   # gate copy: drops the halt-loop tail (kr.sh judge)
               dv=$(python3 $DR $ref $rr 2>&1 | grep -oE 'CLEAN|MISMATCH|LENGTH MISMATCH|ERROR' | head -1); [ -f $ref ] || dv=NOREF   # NOREF = self-check kernel (gate kr.sh)
               ok=FAIL; [ "$st" = PASS ] && ok=PASS
               ck=$(grep -E 'FAIL [A-Z0-9_]+_CK' $L | grep -vc 'FAIL LHW_CK')
               printf "%-18s %-4s self-test=%-5s cyc=%-9s tb_rc=%-3s spike=%-15s CK=%s\n" $k $ok "${st:-NONE}" "${cyc:--}" "$trc" "${dv:-none}" "$ck"
               { [ $ok = PASS ] && [ "$ck" = 0 ]; } || grep -m3 -E '^(FAIL|%Error|%Fatal|ERROR)|[Aa]ssert|wall-clock|L1RTL' $L | cut -c1-150 | sed "s/^/    $k: /"; }
             export -f one1
+            [ -f ../ci_img/1h/diff_retire.py ] && cp flow/rv_strip.py ../ci_img/1h/   # once, before xargs -P: a per-kernel cp raced an import (W4 t17 spike=none, run 51564388752)
             # 1hall + gate images (l2u 12/23): every image the ref ships (gate kb: t/k/p/r/f kernels, H included), judged as gate kr.sh
             if [ "${{ inputs.suite }}" = 1hall ] && [ -f tb/progs/build/kern/ntrap.tsv ]; then KL=$(cd tb/progs/build/kern && ls *.hex | sed 's/\.hex$//')
             else KL=$(for r in tb/progs/build/kern/t*.ref; do basename $r .ref; done); fi
