@@ -127,7 +127,7 @@ jobs:
               ok=FAIL; [ "$st" = PASS ] && ok=PASS
               ck=$(grep -E 'FAIL [A-Z0-9_]+_CK' $L | grep -vc 'FAIL LHW_CK')
               printf "%-18s %-4s self-test=%-5s cyc=%-9s tb_rc=%-3s spike=%-15s CK=%s\n" $k $ok "${st:-NONE}" "${cyc:--}" "$trc" "${dv:-none}" "$ck"
-              [ $ok = PASS ] || grep -m3 -E '^(FAIL|%Error|%Fatal|ERROR)|[Aa]ssert|wall-clock|L1RTL' $L | cut -c1-150 | sed "s/^/    $k: /"; }
+              { [ $ok = PASS ] && [ "$ck" = 0 ]; } || grep -m3 -E '^(FAIL|%Error|%Fatal|ERROR)|[Aa]ssert|wall-clock|L1RTL' $L | cut -c1-150 | sed "s/^/    $k: /"; }
             export -f one1
             # 1hall + gate images (l2u 12/23): every image the ref ships (gate kb: t/k/p/r/f kernels, H included), judged as gate kr.sh
             if [ "${{ inputs.suite }}" = 1hall ] && [ -f tb/progs/build/kern/ntrap.tsv ]; then KL=$(cd tb/progs/build/kern && ls *.hex | sed 's/\.hex$//')
