@@ -120,6 +120,8 @@ jobs:
               if [ $k = cm1 ]; then nm=cm1; ar="+maxcyc=4000000 +l2u +mlat=0 +mjit=0 +ldorc"; ref=tb/progs/build/cm1.ref; rr=tb/progs/build/cm1.rtl.retire
               else nm=kern/$k; if [ -f tb/progs/build/kern/ntrap.tsv ]; then nt=$(awk -v k=$k '$1==k{print $2}' tb/progs/build/kern/ntrap.tsv); else nt=$(grep -c '^core *0: exception' tb/progs/build/kern/$k.spike 2>/dev/null); fi; ar="+ntrap=$nt"
                 [ "$nt" = any ] && ar="+ntrap=100000 +ntrap_short_off"; [ "$nt" = none ] && ar=""; ref=tb/progs/build/kern/$k.ref; rr=tb/progs/build/kern/$k.rtl.retire; fi   # gate gen_run.sh: no .ntrap -> no +ntrap; "any" = timing-dependent
+              # gate gtag GP (l2u 12/25): kernels run with the gate's plusargs -- +ldorc arms the load oracle + FP_DATA_CK (m109 gate fired 5 kernels CI never armed); t23_mmio_rd runs without +ldorc, as gtag
+              [ $k != cm1 ] && { gp="+maxcyc=4000000 +l2u +mlat=0 +mjit=0 +ldorc"; [ $k = t23_mmio_rd ] && gp="${gp/+ldorc/}"; ar="$gp $ar"; }
               timeout 3600 /mnt/rtlbuild/q/tb +name=$nm $ar > $L 2>&1; trc=$?
               st=$(grep -oE 'self-test [A-Z]+' $L | head -1 | cut -d' ' -f2); cyc=$(grep -m1 -E '^  cycles ' $L | awk '{print $2}')
               DR=flow/diff_retire.py; [ -f ../ci_img/1h/diff_retire.py ] && [ -f ../ci_img/1h/rv_strip.py ] && DR=../ci_img/1h/diff_retire.py   # gate copy: drops the halt-loop tail (kr.sh judge)
