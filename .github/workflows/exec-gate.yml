@@ -76,7 +76,13 @@ jobs:
           set +e
           grep -E '^(PASS|FAIL): [a-z0-9-]+( \([A-Za-z0-9 /:=.,+%-]*\))?$|^CYCLES: [a-z0-9-]+ [A-Za-z0-9 =.+%-]*$' /tmp/gate.out \
             | tr -cd 'A-Za-z0-9_/=.:|()+%, \n-' | head -20
-          grep -qE '^(PASS|FAIL): ' /tmp/gate.out 2>/dev/null || echo "FAIL: no verdict line (runner or checkout)"
+          # A verdict that cannot be PUBLISHED is a verdict we do not have, so this check uses the
+          # SAME regex as the filter above -- not a looser one. tile-arb 12-25: its PASS carried a
+          # nested "(...)", the filter dropped it, the loose check saw a verdict anyway, and the step
+          # exited 0. Green, with no verdict in the log. Every gate in this flow had that shape.
+          grep -qE '^(PASS|FAIL): [a-z0-9-]+( \([A-Za-z0-9 /:=.,+%-]*\))?$' /tmp/gate.out 2>/dev/null \
+            || { echo "FAIL: no publishable verdict line (runner, checkout, or a verdict the allowlist rejects)"; \
+                 echo "exit=$(cat /tmp/gate.rc 2>/dev/null || echo missing)"; exit 1; }
           echo "exit=$(cat /tmp/gate.rc 2>/dev/null || echo missing)"
           grep -qx 0 /tmp/gate.rc
       - name: Footprint (always, so a lost runner leaves evidence)
