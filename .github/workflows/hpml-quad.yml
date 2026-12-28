@@ -155,7 +155,7 @@ jobs:
             [ $trc = 124 ] && ok=TIMEOUT   # WO-171: wall-clock kill, NOT a cycle verdict
             v="clean: ${v:-none} diff_rc=$drc coh_fail=$cf ${ci:-cohinv=none}"
             printf "%-15s %-4s self-test=%-5s cyc=%-9s tb_rc=%-3s %s\n" $k $ok "${st:-NONE}" "${cyc:--}" "$trc" "$v"
-            ct=$(grep -oE 'FAIL t=[0-9]+ .*[A-Z0-9_]+_CK' $L | grep -oE '[A-Z][A-Z0-9_]+_CK' | sort | uniq -c | tr -s ' \n' ' '); [ -z "$ct" ] || echo "    $k: CKT$ct"   # l2u 12/28: checkers that print "FAIL t=<time> <NAME>_CK" (not in CK=); extra line, verdict unchanged
+            ct=$(grep -oE 'FAIL (t=[0-9]+ .*)?[A-Z0-9_]+_CK' $L | grep -v 'FAIL LHW_CK' | grep -oE '[A-Z][A-Z0-9_]+_CK' | sort | uniq -c | tr -s ' \n' ' '); [ -z "$ct" ] || echo "    $k: CKT$ct"   # l2u 12/28 r2: both formats, "FAIL <NAME>_CK" and "FAIL t=<time> <NAME>_CK"; a PASS row hid the first one (found by rva23). Extra line, verdict unchanged
             # a FAIL says WHY in the bench's own words (its FAIL/fatal lines, 3 max, 150 chars) -- no RTL, no traces
             [ $ok = TIMEOUT ] && echo "    $k: WALL-CLOCK TIMEOUT (${{ inputs.wall }} s, killed by timeout; not a hang verdict -- rerun with par=1 or a larger wall)"
             [ $ok = PASS ] || [ $ok = TIMEOUT ] || grep -m3 -E '^(FAIL|%Error|%Fatal|ERROR)|[Aa]ssert|wall-clock|L1RTL|^COH_INV |COH_[A-Z0-9]+_CK' $L | cut -c1-150 | sed "s/^/    $k: /"; }
