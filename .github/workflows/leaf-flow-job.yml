@@ -71,7 +71,8 @@ jobs:
           for f in row.tsv detail.txt verdict "$NAME.lib" "$NAME.area"; do cp "../$O/$f" "$NAME/" 2>/dev/null; done
           cp ../rate.out "$NAME/rate.out" 2>/dev/null; cp ../setup.log "$NAME/setup.log" 2>/dev/null
           tar -czf "$NAME/logs.tgz" -C "../$O" log placed.log unplaced.log g.ys meas.sv 2>/dev/null
-          echo "$NAME ${{ inputs.rtl_repo }} ${{ inputs.rtl_ref }} run ${{ github.run_id }}" > "$NAME/source.txt"
+          SHA=$(git -C "$RUNNER_TEMP/src" rev-parse HEAD 2>/dev/null || echo unknown)
+          echo "$NAME ${{ inputs.rtl_repo }} ${{ inputs.rtl_ref }} sha $SHA run ${{ github.run_id }}" > "$NAME/source.txt"
           git -c user.name=leafflow -c user.email=leafflow@noreply add -A >/dev/null 2>&1
           git -c user.name=leafflow -c user.email=leafflow@noreply commit -qm "leafflow $NAME run ${{ github.run_id }}" >/dev/null 2>&1
           for k in 1 2 3 4 5 6 7 8; do
