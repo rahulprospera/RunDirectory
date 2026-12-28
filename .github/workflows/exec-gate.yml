@@ -85,6 +85,32 @@ jobs:
                  echo "exit=$(cat /tmp/gate.rc 2>/dev/null || echo missing)"; exit 1; }
           echo "exit=$(cat /tmp/gate.rc 2>/dev/null || echo missing)"
           grep -qx 0 /tmp/gate.rc
+      - name: Diagnosis (MARKER NAMES ONLY -- never a line of gate output)
+        if: always()
+        run: |
+          set +e
+          # A gate that dies used to publish NOTHING: stdout is filtered to the verdict allowlist and
+          # stderr was never read at all, so tile-ports-func 12-28 went red with "no verdict, exit 1"
+          # and not one word about why -- 4m22s of work and zero diagnosis. The silence is deliberate
+          # (this runner is PUBLIC, the RTL is PRIVATE), so the fix must not echo gate output.
+          # So: match a FIXED list of failure shapes and print only the MARKER NAME and a count. Every
+          # string printed below is a literal from THIS file, never a byte from the private source, so
+          # the public log learns "a Verilator error happened" and still learns nothing about the RTL.
+          # Add a marker when a new failure shape costs someone a debug session; never a pass-through.
+          set -- "verilator-error:%Error" "verilator-warning:%Warning" "sv-assertion:Assertion failed" \
+                 "make-no-rule:No rule to make target" "make-error:make: ***" "tool-missing:command not found" \
+                 "oom-killed:Killed" "segfault:Segmentation fault" "file-missing:No such file or directory" \
+                 "permission:Permission denied" "yosys-error:ERROR:" "sv2v-error:sv2v:" "timeout:timed out" \
+                 "gate-die:die:" "python-traceback:Traceback (most recent call last)" \
+                 "disk-full:No space left on device" "verilator-timescale:TIMESCALE" "elab-fatal:USERFATAL"
+          echo "diag: markers only, names from the workflow, no gate text"
+          H=0
+          for M in "$@"; do
+            N=$(cat /tmp/gate.err /tmp/gate.out 2>/dev/null | grep -cF -- "${M#*:}")
+            [ "$N" -gt 0 ] && { echo "  ${M%%:*} x$N"; H=$((H+1)); }
+          done
+          [ "$H" -eq 0 ] && echo "  no known marker matched (stderr $(wc -l < /tmp/gate.err 2>/dev/null || echo 0) lines, stdout $(wc -l < /tmp/gate.out 2>/dev/null || echo 0) lines)"
+          exit 0
       - name: Footprint (always, so a lost runner leaves evidence)
         if: always()
         run: |
