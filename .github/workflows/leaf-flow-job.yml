@@ -61,6 +61,11 @@ jobs:
           echo "$NAME" > name.txt
           LF_SRC=$RUNNER_TEMP/src LIBDIR=$RUNNER_TEMP/res bash kit/leafflow/lf.sh "$JF" "$RUNNER_TEMP/out/$NAME" > rate.out 2>&1
           V=$(awk '{print $2}' rate.out | tail -1); case $V in PASS|FAIL) ;; *) V=ERROR;; esac
+          # THE ROW IS THE RESULT, NOT THE LOG. A verdict scraped from rate.out's text can read PASS for a
+          # run that produced no row at all -- that cost a real A/B on 12-28: the fix arm printed PASS,
+          # pushed an empty commit and left no row, while its base arm published normally, so the pair
+          # looked like one rated block instead of a half-finished comparison.
+          [ -s "out/$NAME/row.tsv" ] || V=ERROR
           echo "job ${{ inputs.i }} $V"
       - name: Results -> private repo
         if: always()
@@ -69,6 +74,10 @@ jobs:
           set +e; cd "$RUNNER_TEMP"; NAME=$(cat name.txt 2>/dev/null); [ -n "$NAME" ] || NAME=job${{ inputs.i }}
           O=out/$NAME; cd res; mkdir -p "$NAME"; rm -f "$NAME"/*
           for f in row.tsv detail.txt verdict "$NAME.lib" "$NAME.area"; do cp "../$O/$f" "$NAME/" 2>/dev/null; done
+          # Every cp above is silenced, so a missing artifact used to leave an EMPTY directory, an empty
+          # commit and a cheerful "pushed". Refuse instead: no row means this job published nothing, and
+          # the job must go red so the gap is visible in the run and not only in the results branch.
+          [ -s "$NAME/row.tsv" ] || { echo "no row for $NAME -- nothing published"; exit 1; }
           cp ../rate.out "$NAME/rate.out" 2>/dev/null; cp ../setup.log "$NAME/setup.log" 2>/dev/null
           tar -czf "$NAME/logs.tgz" -C "../$O" log placed.log unplaced.log g.ys meas.sv 2>/dev/null
           SHA=$(git -C "$RUNNER_TEMP/src" rev-parse HEAD 2>/dev/null || echo unknown)
