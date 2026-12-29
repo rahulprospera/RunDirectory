@@ -39,7 +39,7 @@ jobs:
           sudo tar -xzf /tmp/oss.tgz -C /opt && rm /tmp/oss.tgz
           curl -sSL --retry 3 -o /tmp/sv2v.zip https://github.com/zachjs/sv2v/releases/download/v0.0.13/sv2v-Linux.zip
           mkdir -p /tmp/sv2v && unzip -q /tmp/sv2v.zip -d /tmp/sv2v && sudo install -m755 "$(find /tmp/sv2v -name sv2v -type f | head -1)" /usr/local/bin/sv2v
-          sudo ln -s /opt/oss-cad-suite/bin/yosys /usr/local/bin/yosys
+          printf '#!/bin/sh\nexec /opt/oss-cad-suite/bin/yosys "$@"\n' | sudo tee /usr/local/bin/yosys >/dev/null; sudo chmod 755 /usr/local/bin/yosys
           yosys -V; sv2v --version; /opt/verilator/bin/verilator --version
           sudo fallocate -l 16G /mnt/swapc && sudo chmod 600 /mnt/swapc && sudo mkswap /mnt/swapc >/dev/null && sudo swapon /mnt/swapc || true
           free -g | head -3
