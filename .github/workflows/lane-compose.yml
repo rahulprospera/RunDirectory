@@ -85,7 +85,9 @@ jobs:
             [ -x /mnt/rtlbuild/$k/tb ] || { echo "$k: NO BINARY" | tee -a /tmp/summary; ok=0; continue; }
             d=/tmp/run_$k; rm -rf $d; mkdir -p $d/tb/progs/build; cp ../ledger/cm1/cm1.hex ../ledger/cm1/cm1.meta $d/tb/progs/build/
             s=$(date +%s)
+            ( while sleep 60; do echo "mon $k $(( $(date +%s)-s ))s tb_rss_MB=$(ps -C tb -o rss= | awk '{s+=$1} END{print int(s/1024)}') mem_avail_MB=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo) log_MB=$(du -sm $d | cut -f1) disk_free_GB=$(df -BG --output=avail / | tail -1 | tr -d ' G') lines=$(wc -l < $d/cm1.log)"; [ "$(df -BG --output=avail / | tail -1 | tr -d ' G')" -lt 10 ] && { echo "DISK STOP: run output filled the disk"; pkill -x tb; }; done ) & mon=$!
             ( cd $d && timeout 7200 /mnt/rtlbuild/$k/tb +name=cm1 +ntrap=0 +maxcyc=3000000 > cm1.log 2>&1 ); rc=$?
+            kill $mon 2>/dev/null || true
             cyc=$(grep -m1 -E '^  cycles ' $d/cm1.log | awk '{print $2}'); ret=$(grep -m1 -E '^  retired ' $d/cm1.log | awk '{print $2}')
             st=$(grep -oE 'self-test [A-Z]+' $d/cm1.log | head -1 | cut -d' ' -f2)
             echo "$k cm1 rc=$rc self-test=${st:-NONE} cycles=${cyc:--} retired=${ret:--} run $(( $(date +%s)-s )) s" | tee -a /tmp/summary
