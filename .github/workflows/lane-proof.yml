@@ -1,0 +1,60 @@
+name: lane-proof
+# PUBLIC runner-shell.  NO RTL COMMITTED HERE.  Clones the PRIVATE hp_ml_core at runtime via a read-only token.
+# Formal equivalence of the lane/bank carved blocks against the untouched tag, one job per (width, block), each with its
+# must-fail control.  VERDICT-ONLY logs: block names, cell counts, build costs.  No RTL, no netlists, no artifacts.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:    { description: 'design commit (full sha)', default: '1c78db550e9108391263582c8850e58dbf4a2e12' }
+      tools:  { description: 'hp_ml_core branch holding the hp_lane_compose tools', default: 'ci-lane-tools' }
+      widths: { description: 'JSON list', default: '[4]' }
+      tops:   { description: 'JSON list', default: '["prf_arb","ls_ldpipe","prf_ready","freelist_banked","hpml_ls_disp","hpml_ls_resq"]' }
+permissions: { contents: read }
+env:
+  REPO: rahulprospera/hp_ml_core
+jobs:
+  proof:
+    strategy: { fail-fast: false, max-parallel: 8, matrix: { w: '${{ fromJSON(inputs.widths) }}', top: '${{ fromJSON(inputs.tops) }}' } }
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Restore Verilator
+        id: vc
+        uses: actions/cache@v4
+        with: { path: /opt/verilator, key: verilator-v5.048-u2404 }
+      - name: Deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq git perl python3 make autoconf g++ flex bison ccache help2man libfl-dev zlib1g-dev time unzip
+      - name: Build Verilator (miss only)
+        if: steps.vc.outputs.cache-hit != 'true'
+        run: |
+          git clone https://github.com/verilator/verilator /tmp/v && cd /tmp/v
+          git checkout v5.048
+          autoconf && ./configure --prefix=/opt/verilator && make -j"$(nproc)" && sudo make install
+      - name: Yosys 0.65, sv2v 0.0.13, swap
+        run: |
+          set -e
+          curl -sSL --retry 3 -o /tmp/oss.tgz https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-05-14/oss-cad-suite-linux-x64-20260514.tgz
+          sudo tar -xzf /tmp/oss.tgz -C /opt && rm /tmp/oss.tgz
+          curl -sSL --retry 3 -o /tmp/sv2v.zip https://github.com/zachjs/sv2v/releases/download/v0.0.13/sv2v-Linux.zip
+          mkdir -p /tmp/sv2v && unzip -q /tmp/sv2v.zip -d /tmp/sv2v && sudo install -m755 "$(find /tmp/sv2v -name sv2v -type f | head -1)" /usr/local/bin/sv2v
+          sudo ln -s /opt/oss-cad-suite/bin/yosys /usr/local/bin/yosys
+          yosys -V; sv2v --version; /opt/verilator/bin/verilator --version
+          sudo fallocate -l 16G /mnt/swapc && sudo chmod 600 /mnt/swapc && sudo mkswap /mnt/swapc >/dev/null && sudo swapon /mnt/swapc || true
+          free -g | head -3
+      - name: Checkout PRIVATE repo (design commit + tools branch)
+        run: |
+          set +e
+          U="https://x-access-token:${{ secrets.RTL_RUN_TOKEN_MLCORE }}@github.com/${{ env.REPO }}.git"
+          git init -q src && cd src
+          git fetch -q --depth 1 "$U" "${{ inputs.tag }}" 2>/tmp/e.txt && git fetch -q --depth 1 "$U" "refs/heads/${{ inputs.tools }}:refs/heads/tools" 2>>/tmp/e.txt
+          [ $? -eq 0 ] || { echo "checkout FAILED:"; sed -E 's#(https://)[^@]*@#\1***@#g' /tmp/e.txt; exit 1; }
+          git worktree add -q ../tools tools && echo "design ${{ inputs.tag }}  tools $(git rev-parse --short tools)"
+      - name: Proof and must-fail control
+        run: |
+          export PATH=/opt/verilator/bin:$PATH HPML_REPO=$PWD/src
+          cd tools && python3 tools/ci_proof.py "${{ inputs.tag }}" ${{ matrix.w }} ${{ matrix.top }} > /tmp/out.txt 2>/tmp/err.txt && rc=0 || rc=$?
+          grep -E '^(w[0-9]|VERDICT|  error class)' /tmp/out.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
+          [ -s /tmp/out.txt ] || { echo "stopped before any proof: $(tail -1 /tmp/err.txt | cut -d: -f1 | cut -c1-60)"; }
+          exit $rc
