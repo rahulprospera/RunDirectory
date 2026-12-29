@@ -1,0 +1,78 @@
+name: lane-diag
+# PUBLIC runner-shell.  NO RTL COMMITTED HERE.  One flat build of a PRIVATE hp_ml_core branch, one program under a memory cap;
+# if the simulator dies, print WHERE (source file:line numbers only -- no RTL text, no artifacts).
+on:
+  workflow_dispatch:
+    inputs:
+      branch:  { description: 'hp_ml_core branch', default: 'ci-base109-w1' }
+      defines: { description: 'extra +define+ flags', default: '+define+HPML_SOC_L1' }
+      cap_gb:  { description: 'address-space cap for the simulator', default: '7' }
+permissions: { contents: read }
+env:
+  REPO: rahulprospera/hp_ml_core
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Restore Verilator
+        id: vc
+        uses: actions/cache@v4
+        with: { path: /opt/verilator, key: verilator-v5.048-u2404 }
+      - name: Deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq git perl python3 make autoconf g++ flex bison ccache help2man libfl-dev zlib1g-dev time
+      - name: Build Verilator (miss only)
+        if: steps.vc.outputs.cache-hit != 'true'
+        run: |
+          git clone https://github.com/verilator/verilator /tmp/v && cd /tmp/v
+          git checkout v5.048 || git checkout stable
+          autoconf && ./configure --prefix=/opt/verilator && make -j"$(nproc)" && sudo make install
+      - name: Free disk, add swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup || true
+          sudo mkdir -p /mnt/rtlbuild && sudo chown -R "$(id -u):$(id -g)" /mnt/rtlbuild
+          sudo fallocate -l 16G /mnt/swapc && sudo chmod 600 /mnt/swapc && sudo mkswap /mnt/swapc >/dev/null && sudo swapon /mnt/swapc || true
+          df -h / /mnt | tail -2; free -g | head -3
+      - name: Checkout PRIVATE repo
+        run: |
+          set +e
+          git clone --depth 1 --branch "${{ inputs.branch }}" \
+            "https://x-access-token:${{ secrets.RTL_RUN_TOKEN_MLCORE }}@github.com/${{ env.REPO }}.git" src 2>e.txt
+          [ $? -eq 0 ] || { echo "checkout FAILED:"; sed -E 's#(https://)[^@]*@#\1***@#g' e.txt; exit 1; }
+          cd src && echo "HEAD $(git rev-parse --short HEAD)  $(git log -1 --pretty=%s | cut -c1-100)"
+          grep -E 'define HPML_W ' rtl/hpml_cfg.vh
+      - name: Build (source locations kept)
+        run: |
+          export PATH=/opt/verilator/bin:$PATH
+          sudo apt-get install -y -qq gdb
+          cd src/rtl
+          verilator --binary --timing -Wno-fatal -Wno-lint -Wno-style --decorations node -CFLAGS -g1 \
+            +define+HPML_TB_NOPROBE ${{ inputs.defines }} -j 3 --build-jobs 3 \
+            --top-module tb_m5_program -y prim -y atoms -y leaves -y cluster -y top -y tb \
+            --Mdir /mnt/rtlbuild/flat -o tb tb/tb_m5_program.sv > /tmp/build.log 2>&1 && echo "build ok" || { echo "build FAILED: $(grep -c '^%Error' /tmp/build.log) errors"; grep -m3 '^%Error' /tmp/build.log | sed -E 's/^(%Error[^:]*: [^:]+:[0-9]+).*/\1/'; exit 1; }
+      - name: Run under a memory cap, locate the stop
+        run: |
+          set +e
+          d=/tmp/run; mkdir -p $d/tb/progs/build; cp src/ledger/cm1/cm1.hex src/ledger/cm1/cm1.meta $d/tb/progs/build/; cd $d
+          ( while sleep 60; do echo "mon tb_rss_MB=$(ps -C tb -o rss= | awk '{s+=$1} END{print int(s/1024)}') avail_MB=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo) retired=$(wc -l < tb/progs/build/cm1.rtl.retire)"; done ) & mon=$!
+          cat > /tmp/g.gdb <<'G'
+          set pagination off
+          set confirm off
+          set print frame-arguments none
+          run +name=cm1 +ntrap=0 +maxcyc=3000000 > cm1.log 2>&1
+          bt 40
+          kill
+          quit
+          G
+          ( ulimit -v $(( ${{ inputs.cap_gb }} * 1048576 )); timeout 5400 gdb -batch -x /tmp/g.gdb /mnt/rtlbuild/flat/tb > /tmp/gdb.txt 2>&1 ); echo "gdb rc=$?"
+          kill $mon
+          grep -E '^  (cycles|retired) ' cm1.log | head -2; grep -oE 'self-test [A-Z]+' cm1.log | head -1; echo "retired lines $(wc -l < tb/progs/build/cm1.rtl.retire)"
+          grep -E 'received signal|exited' /tmp/gdb.txt | head -3
+          grep -E '^#' /tmp/gdb.txt | grep -oE 'at .*Vtb[^ ]*\.cpp:[0-9]+' | sed 's/^at //' | head -8 | while IFS=: read -r f l; do
+            f=$(basename "$f"); src=/mnt/rtlbuild/flat/$f
+            echo "frame $(echo "$f" | sed 's/Vtb_m5_program//' | cut -c1-60):$l  nearest source: $(head -n "$l" "$src" | grep -oE '[A-Za-z0-9_/]+\.sv:[0-9]+' | tail -3 | tr '\n' ' ')"
+          done
+          grep -cE '^#' /tmp/gdb.txt | sed 's/^/frames total /'
