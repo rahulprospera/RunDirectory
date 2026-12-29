@@ -1,0 +1,104 @@
+name: lane-compose
+# PUBLIC runner-shell.  NO RTL COMMITTED HERE.  Clones the PRIVATE hp_ml_core at runtime via a read-only token.
+# THE LANE-COMPOSE CHECK (Mac lanes agent, 12-29): one hp_ml_core branch per width holds the lane-carved RTL with
+# hier-block shells already made (hp_lane_compose: passes + hb.py, no hand edits).  Per width, ONE job:
+#   1. FLAT build of that tree (one Verilator model)              -> run cm1
+#   2. HIER build of the same tree (--hierarchical: every lane/bank block compiled as its own binary, then composed)
+#                                                                    -> run cm1
+#   3. verdict: hier retire stream byte-identical to flat, cycles equal (and equal to the expected value if given);
+#      build wall time + peak memory for both, and the list of composed blocks.
+# VERDICT-ONLY (public logs): cycles, verdicts, build costs, block names.  No RTL, no traces, no artifacts.
+on:
+  workflow_dispatch:
+    inputs:
+      prefix:  { description: 'hp_ml_core branch prefix; the job for width W checks out <prefix>-w<W>', default: 'ci-compose109' }
+      widths:  { description: 'JSON list of widths (one job each, keep <= 3)', default: '[2, 4]' }
+      expect:  { description: 'expected cm1 cycles per width, "W=cycles ..." (flat reference measured elsewhere); empty = no check', default: '2=580065 4=535047' }
+      defines: { description: 'extra +define+ flags for both builds', default: '+define+HPML_SOC_L1' }
+      jobs:    { description: 'C++ build jobs', default: '3' }
+permissions: { contents: read }
+concurrency: { group: 'lane-compose-${{ inputs.prefix }}', cancel-in-progress: false }
+env:
+  REPO: rahulprospera/hp_ml_core
+jobs:
+  compose:
+    strategy: { fail-fast: false, matrix: { w: '${{ fromJSON(inputs.widths) }}' } }
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Restore Verilator
+        id: vc
+        uses: actions/cache@v4
+        with: { path: /opt/verilator, key: verilator-v5.048-u2404 }
+      - name: Deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq git perl python3 make autoconf g++ flex bison ccache help2man libfl-dev zlib1g-dev time
+      - name: Build Verilator (miss only)
+        if: steps.vc.outputs.cache-hit != 'true'
+        run: |
+          git clone https://github.com/verilator/verilator /tmp/v && cd /tmp/v
+          git checkout v5.048 || git checkout stable
+          autoconf && ./configure --prefix=/opt/verilator && make -j"$(nproc)" && sudo make install
+      - name: Free disk, add swap
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup || true
+          sudo mkdir -p /mnt/rtlbuild && sudo chown -R "$(id -u):$(id -g)" /mnt/rtlbuild
+          sudo fallocate -l 16G /mnt/swapc && sudo chmod 600 /mnt/swapc && sudo mkswap /mnt/swapc >/dev/null && sudo swapon /mnt/swapc || true
+          df -h / /mnt | tail -2; free -g | head -3
+      - name: Checkout PRIVATE repo
+        run: |
+          set +e
+          git clone --depth 1 --branch "${{ inputs.prefix }}-w${{ matrix.w }}" \
+            "https://x-access-token:${{ secrets.RTL_RUN_TOKEN_MLCORE }}@github.com/${{ env.REPO }}.git" src 2>e.txt
+          [ $? -eq 0 ] || { echo "checkout FAILED:"; sed -E 's#(https://)[^@]*@#\1***@#g' e.txt; exit 1; }
+          cd src && echo "HEAD $(git rev-parse --short HEAD)  $(git log -1 --pretty=%s | cut -c1-100)"
+          grep -E 'define HPML_W ' rtl/hpml_cfg.vh
+          echo "hier blocks: $(ls rtl/cluster/*_hb.sv | xargs -n1 basename | sed 's/\.sv$//' | tr '\n' ' ')"
+      - name: Build FLAT and HIER (same tree, same flags; HIER adds --hierarchical)
+        run: |
+          export PATH=/opt/verilator/bin:$PATH
+          cd src/rtl
+          set +e
+          for k in flat hier; do
+            H=""; [ $k = hier ] && H="--hierarchical"
+            s=$(date +%s)
+            /usr/bin/time -v -o /tmp/time_$k.txt \
+              verilator --binary --timing -Wall -Wno-fatal -Werror-WIDTHEXPAND -Werror-WIDTHTRUNC -Werror-PINMISSING \
+                $H +define+HPML_TB_NOPROBE ${{ inputs.defines }} -j ${{ inputs.jobs }} --build-jobs ${{ inputs.jobs }} \
+                --top-module tb_m5_program -y prim -y atoms -y leaves -y cluster -y top -y tb \
+                --Mdir /mnt/rtlbuild/$k -o tb tb/tb_m5_program.sv > /tmp/build_$k.log 2>&1
+            rc=$?
+            pk=$(awk -F: '/Maximum resident/{printf "%.1f", $2/1048576}' /tmp/time_$k.txt)
+            echo "$k build rc=$rc in $(( ($(date +%s)-s)/60 )) min, peak ${pk} GB, errors $(grep -c '^%Error' /tmp/build_$k.log)" | tee -a /tmp/summary
+            grep '^%Error' /tmp/build_$k.log | sed -E 's/^(%Error[^:]*: [^:]+:[0-9]+).*/\1/' | head -8
+            [ $k = hier ] && echo "hier block models: $(ls -d /mnt/rtlbuild/hier/*/ 2>/dev/null | wc -l) sub-builds" | tee -a /tmp/summary
+          done
+          exit 0
+      - name: Run cm1 on both, judge
+        run: |
+          cd src/rtl
+          mkdir -p tb/progs/build
+          ok=1
+          for k in flat hier; do
+            [ -x /mnt/rtlbuild/$k/tb ] || { echo "$k: NO BINARY" | tee -a /tmp/summary; ok=0; continue; }
+            d=/tmp/run_$k; rm -rf $d; mkdir -p $d/tb/progs/build; cp ../ledger/cm1/cm1.hex ../ledger/cm1/cm1.meta $d/tb/progs/build/
+            s=$(date +%s)
+            ( cd $d && timeout 7200 /mnt/rtlbuild/$k/tb +name=cm1 +ntrap=0 +maxcyc=3000000 > cm1.log 2>&1 ); rc=$?
+            cyc=$(grep -m1 -E '^  cycles ' $d/cm1.log | awk '{print $2}'); ret=$(grep -m1 -E '^  retired ' $d/cm1.log | awk '{print $2}')
+            st=$(grep -oE 'self-test [A-Z]+' $d/cm1.log | head -1 | cut -d' ' -f2)
+            echo "$k cm1 rc=$rc self-test=${st:-NONE} cycles=${cyc:--} retired=${ret:--} run $(( $(date +%s)-s )) s" | tee -a /tmp/summary
+            eval "cyc_$k=${cyc:-0}"
+          done
+          if [ -f /tmp/run_flat/tb/progs/build/cm1.rtl.retire ] && [ -f /tmp/run_hier/tb/progs/build/cm1.rtl.retire ]; then
+            cmp -s /tmp/run_flat/tb/progs/build/cm1.rtl.retire /tmp/run_hier/tb/progs/build/cm1.rtl.retire \
+              && echo "RETIRE STREAMS IDENTICAL (flat vs hier)" | tee -a /tmp/summary \
+              || { echo "RETIRE STREAMS DIFFER (flat vs hier)" | tee -a /tmp/summary; ok=0; }
+          else echo "RETIRE STREAM MISSING" | tee -a /tmp/summary; ok=0; fi
+          [ "$cyc_flat" = "$cyc_hier" ] || { echo "CYCLES DIFFER flat $cyc_flat hier $cyc_hier" | tee -a /tmp/summary; ok=0; }
+          ex=$(echo "${{ inputs.expect }}" | tr ' ' '\n' | awk -F= -v w=${{ matrix.w }} '$1==w{print $2}')
+          [ -n "$ex" ] && { [ "$cyc_hier" = "$ex" ] && echo "cycles = expected $ex" | tee -a /tmp/summary || { echo "cycles $cyc_hier != expected $ex" | tee -a /tmp/summary; ok=0; }; }
+          v=FAIL; [ $ok = 1 ] && v=PASS
+          { echo "## lane-compose width ${{ matrix.w }} (${{ inputs.prefix }}-w${{ matrix.w }}): $v"; echo '```'; cat /tmp/summary; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "VERDICT width ${{ matrix.w }}: $v"; [ $ok = 1 ]
