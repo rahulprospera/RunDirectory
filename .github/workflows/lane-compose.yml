@@ -89,6 +89,7 @@ jobs:
             cyc=$(grep -m1 -E '^  cycles ' $d/cm1.log | awk '{print $2}'); ret=$(grep -m1 -E '^  retired ' $d/cm1.log | awk '{print $2}')
             st=$(grep -oE 'self-test [A-Z]+' $d/cm1.log | head -1 | cut -d' ' -f2)
             echo "$k cm1 rc=$rc self-test=${st:-NONE} cycles=${cyc:--} retired=${ret:--} run $(( $(date +%s)-s )) s" | tee -a /tmp/summary
+            echo "$k retire-stream sha256 $(sha256sum $d/tb/progs/build/cm1.rtl.retire 2>/dev/null | cut -c1-16)" | tee -a /tmp/summary
             eval "cyc_$k=${cyc:-0}"
           done
           if [ -f /tmp/run_flat/tb/progs/build/cm1.rtl.retire ] && [ -f /tmp/run_hier/tb/progs/build/cm1.rtl.retire ]; then
