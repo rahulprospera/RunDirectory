@@ -9,12 +9,13 @@ on:
       tools:  { description: 'hp_ml_core branch holding the hp_lane_compose tools', default: 'ci-lane-tools' }
       widths: { description: 'JSON list', default: '[4]' }
       tops:   { description: 'JSON list', default: '["prf_arb","ls_ldpipe","prf_ready","freelist_banked","hpml_ls_disp","hpml_ls_resq"]' }
+      kinds:  { description: 'JSON list: both, or proof / control as separate jobs (each its own 6 h)', default: '["both"]' }
 permissions: { contents: read }
 env:
   REPO: rahulprospera/hp_ml_core
 jobs:
   proof:
-    strategy: { fail-fast: false, max-parallel: 8, matrix: { w: '${{ fromJSON(inputs.widths) }}', top: '${{ fromJSON(inputs.tops) }}' } }
+    strategy: { fail-fast: false, max-parallel: 8, matrix: { w: '${{ fromJSON(inputs.widths) }}', top: '${{ fromJSON(inputs.tops) }}', kind: '${{ fromJSON(inputs.kinds) }}' } }
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
@@ -54,7 +55,9 @@ jobs:
       - name: Proof and must-fail control
         run: |
           export PATH=/opt/verilator/bin:$PATH HPML_REPO=$PWD/src
-          cd tools && python3 tools/ci_proof.py "${{ inputs.tag }}" ${{ matrix.w }} ${{ matrix.top }} > /tmp/out.txt 2>/tmp/err.txt && rc=0 || rc=$?
-          grep -E '^(w[0-9]|VERDICT|  error class)' /tmp/out.txt | tee -a "$GITHUB_STEP_SUMMARY" || true
+          set -o pipefail; cd tools
+          python3 tools/ci_proof.py "${{ inputs.tag }}" ${{ matrix.w }} ${{ matrix.top }} ${{ matrix.kind }} 2>/tmp/err.txt | tee /tmp/out.txt \
+            | sed -u -n -E '/^(w[0-9]|VERDICT|  error class)/p' && rc=0 || rc=$?
+          grep -E '^(w[0-9]|VERDICT)' /tmp/out.txt >> "$GITHUB_STEP_SUMMARY" || true
           [ -s /tmp/out.txt ] || { echo "stopped before any proof: $(tail -1 /tmp/err.txt | cut -d: -f1 | cut -c1-60)"; }
           exit $rc
