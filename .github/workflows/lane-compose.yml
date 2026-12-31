@@ -16,6 +16,8 @@ on:
       expect:  { description: 'expected cm1 cycles per width, "W=cycles ..." (flat reference measured elsewhere); empty = no check', default: '2=580065 4=535047' }
       defines: { description: 'extra +define+ flags for both builds', default: '+define+HPML_SOC_L1' }
       jobs:    { description: 'C++ build jobs', default: '3' }
+      builds:  { description: '"flat hier", or "hier" alone when the single model does not fit the runner (then expect + sha are the reference)', default: 'flat hier' }
+      sha:     { description: 'expected retire-stream sha256 (first 16), empty = no check', default: '' }
 permissions: { contents: read }
 concurrency: { group: 'lane-compose-${{ inputs.prefix }}', cancel-in-progress: false }
 env:
@@ -61,7 +63,7 @@ jobs:
           export PATH=/opt/verilator/bin:$PATH
           cd src/rtl
           set +e
-          for k in flat hier; do
+          for k in ${{ inputs.builds }}; do
             H=""; [ $k = hier ] && H="--hierarchical"
             s=$(date +%s)
             /usr/bin/time -v -o /tmp/time_$k.txt \
@@ -81,7 +83,7 @@ jobs:
           cd src/rtl
           mkdir -p tb/progs/build
           ok=1
-          for k in flat hier; do
+          for k in ${{ inputs.builds }}; do
             [ -x /mnt/rtlbuild/$k/tb ] || { echo "$k: NO BINARY" | tee -a /tmp/summary; ok=0; continue; }
             d=/tmp/run_$k; rm -rf $d; mkdir -p $d/tb/progs/build; cp ../ledger/cm1/cm1.hex ../ledger/cm1/cm1.meta $d/tb/progs/build/
             s=$(date +%s)
@@ -95,7 +97,8 @@ jobs:
             echo "$k retire-stream sha256 $(sha256sum $d/tb/progs/build/cm1.rtl.retire 2>/dev/null | cut -c1-16)" | tee -a /tmp/summary
             eval "cyc_$k=${cyc:-0}"
           done
-          if [ -f /tmp/run_flat/tb/progs/build/cm1.rtl.retire ] && [ -f /tmp/run_hier/tb/progs/build/cm1.rtl.retire ]; then
+          if [ "${{ inputs.builds }}" = hier ]; then echo "separate blocks only: compared with the reference cycles and sha" | tee -a /tmp/summary; cyc_flat=$cyc_hier
+          elif [ -f /tmp/run_flat/tb/progs/build/cm1.rtl.retire ] && [ -f /tmp/run_hier/tb/progs/build/cm1.rtl.retire ]; then
             cmp -s /tmp/run_flat/tb/progs/build/cm1.rtl.retire /tmp/run_hier/tb/progs/build/cm1.rtl.retire \
               && echo "RETIRE STREAMS IDENTICAL (flat vs hier)" | tee -a /tmp/summary \
               || { echo "RETIRE STREAMS DIFFER (flat vs hier)" | tee -a /tmp/summary; ok=0; }
@@ -103,6 +106,9 @@ jobs:
           [ "$cyc_flat" = "$cyc_hier" ] || { echo "CYCLES DIFFER flat $cyc_flat hier $cyc_hier" | tee -a /tmp/summary; ok=0; }
           ex=$(echo "${{ inputs.expect }}" | tr ' ' '\n' | awk -F= -v w=${{ matrix.w }} '$1==w{print $2}')
           [ -n "$ex" ] && { [ "$cyc_hier" = "$ex" ] && echo "cycles = expected $ex" | tee -a /tmp/summary || { echo "cycles $cyc_hier != expected $ex" | tee -a /tmp/summary; ok=0; }; }
+          sh=$(sha256sum /tmp/run_hier/tb/progs/build/cm1.rtl.retire 2>/dev/null | cut -c1-16)
+          [ -z "${{ inputs.sha }}" ] || { [ "$sh" = "${{ inputs.sha }}" ] && echo "retire sha = expected" | tee -a /tmp/summary || { echo "retire sha '$sh' != expected" | tee -a /tmp/summary; ok=0; }; }
+          [ "${{ inputs.builds }}" != hier ] || [ -n "${{ inputs.sha }}" ] || { echo "separate blocks only needs a reference sha" | tee -a /tmp/summary; ok=0; }
           v=FAIL; [ $ok = 1 ] && v=PASS
           { echo "## lane-compose width ${{ matrix.w }} (${{ inputs.prefix }}-w${{ matrix.w }}): $v"; echo '```'; cat /tmp/summary; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "VERDICT width ${{ matrix.w }}: $v"; [ $ok = 1 ]
