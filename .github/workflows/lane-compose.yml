@@ -98,22 +98,22 @@ jobs:
             echo "$k retire-stream sha256 $(sha256sum $d/tb/progs/build/cm1.rtl.retire 2>/dev/null | cut -c1-16)" | tee -a /tmp/summary
             # where the cycles go (CoreMark program addresses and counts only): retires per cycle, gaps with no retire, cycles charged to the pc that ends each gap
             python3 - $d/tb/progs/build/cm1.rtl.retire <<'PY' | tee -a /tmp/summary || true
-            import sys, collections
-            prev = None; n = 0; per = collections.Counter(); gap = collections.Counter(); pc_c = collections.Counter(); pc_n = collections.Counter()
-            for l in open(sys.argv[1]):
-                f = l.split()
-                if l[0] == '#' or len(f) < 2: continue
-                c = int(f[0]); p = f[1][-6:]; pc_n[p] += 1
-                if c == prev: n += 1; continue
-                if prev is not None:
-                    per[n] += 1; g = c - prev - 1
-                    b = '0' if g == 0 else '1' if g == 1 else '2-3' if g < 4 else '4-7' if g < 8 else '8-15' if g < 16 else '16-31' if g < 32 else '32+'
-                    gap[b] += g; pc_c[p] += c - prev
-                prev = c; n = 1
-            print('PROFILE retires-per-cycle:', dict(sorted(per.items())))
-            print('PROFILE empty cycles by gap length:', dict(gap))
-            for p, c in pc_c.most_common(60): print('PROFILE pc %s cycles %d count %d' % (p, c, pc_n[p]))
-            PY
+          import sys, collections
+          prev = None; n = 0; per = collections.Counter(); gap = collections.Counter(); pc_c = collections.Counter(); pc_n = collections.Counter()
+          for l in open(sys.argv[1]):
+              f = l.split()
+              if l[0] == '#' or len(f) < 2: continue
+              c = int(f[0]); p = f[1][-6:]; pc_n[p] += 1
+              if c == prev: n += 1; continue
+              if prev is not None:
+                  per[n] += 1; g = c - prev - 1
+                  b = '0' if g == 0 else '1' if g == 1 else '2-3' if g < 4 else '4-7' if g < 8 else '8-15' if g < 16 else '16-31' if g < 32 else '32+'
+                  gap[b] += g; pc_c[p] += c - prev
+              prev = c; n = 1
+          print('PROFILE retires-per-cycle:', dict(sorted(per.items())))
+          print('PROFILE empty cycles by gap length:', dict(gap))
+          for p, c in pc_c.most_common(60): print('PROFILE pc %s cycles %d count %d' % (p, c, pc_n[p]))
+          PY
             eval "cyc_$k=${cyc:-0}"
           done
           if [ "${{ inputs.builds }}" = hier ]; then echo "separate blocks only: compared with the reference cycles and sha" | tee -a /tmp/summary; cyc_flat=$cyc_hier
