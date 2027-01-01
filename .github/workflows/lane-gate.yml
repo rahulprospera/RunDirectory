@@ -9,7 +9,8 @@ on:
       seeds:  { description: 'differential seeds', default: '1 2 3' }
       n:      { description: 'random programs per seed', default: '65' }
       widths: { description: 'issue widths, JSON list (e.g. [2] or [2,4])', default: '[4]' }
-permissions: { contents: read }
+      sim_run: { description: 'reuse the sim of this earlier lane-gate run (no build, directed tests only)', default: '' }
+permissions: { contents: read, actions: read }
 concurrency: { group: 'lane-gate-${{ inputs.branch }}', cancel-in-progress: false }
 
 env:
@@ -63,6 +64,7 @@ jobs:
   # rebuilding.  This is the 3.5-4.5 GB step; 16 GB per runner has room, unlike a shared laptop.
   build:
     needs: tools
+    if: ${{ inputs.sim_run == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy: { fail-fast: false, matrix: { w: "${{ fromJSON(inputs.widths || '[1,2,4]') }}" } }
@@ -133,7 +135,7 @@ jobs:
     # W=4 OOM hid the W=1 and W=2 differentials entirely (run 35527957238).  With !cancelled() the
     # combos whose own width built still run; the ones whose artifact is missing fail on download,
     # which is the honest signal, and fail-fast:false keeps them independent.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && inputs.sim_run == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 80
     strategy:
@@ -211,6 +213,8 @@ jobs:
         with:
           name: sim-w${{ matrix.w }}
           path: dl
+          run-id: ${{ inputs.sim_run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Stage sim
         run: |
           mkdir -p src/rtl/build/w
@@ -245,8 +249,11 @@ jobs:
             head -5 /tmp/hand.log 2>/dev/null || true
             exit 1
           fi
-          SIMS=build/w/tb bash flow/quick.sh 2>&1 | tee /tmp/q.log
-          exit ${PIPESTATUS[0]}
+          rc=0; SIMS=build/w/tb bash flow/quick.sh > /tmp/q.log 2>&1 || rc=$?; cat /tmp/q.log
+          # the device test again, naming the bench check that failed (quick.sh prints the answer only)
+          build/w/tb +name=kern/t23_mmio_rd +ntrap=1 > /tmp/t23.log 2>&1 || true
+          echo "t23 checks:"; grep -aE '^ *(FAIL|%Error|\[[0-9]+\] %Error|ok |PASS)|self-test|expected' /tmp/t23.log | head -20 | cut -c1-200
+          exit $rc
       - uses: actions/upload-artifact@v4
         if: always()
         with:
