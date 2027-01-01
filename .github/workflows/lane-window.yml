@@ -1,0 +1,139 @@
+name: lane-window
+# Copy of hpml-boot-replay's window part: runs windows on the sim an EARLIER boot-replay run built (sim_run), no build.
+# PUBLIC runner-shell.  NO RTL OR DATA COMMITTED HERE.  Clones the PRIVATE hp_ml_core at runtime and
+# uploads only the per-window verdict text.
+#
+# Linux-boot replay on the RTL (WO-070 sliced boot).  Each window restores a Spike checkpoint into
+# tb_m5_program `HPML_TB_BOOT through an ISA-only stub, runs the RTL for N cycles, then diffs EVERY
+# retire against a DUT-driven Spike co-sim (Spike fed the RTL's time values and interrupt points).
+# Tools: test/boot_replay/ on the code branch.  Data: windows/<ckpt>/{state.txt,mem.bin.gz} on the
+# data branch.  The boot agent's machine stays idle: everything heavy is here.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:  { description: 'hp_ml_core code branch (HPML_TB_BOOT enabled)', default: 'boot/sliced-rtl-1006' }
+      data:    { description: 'hp_ml_core data branch', default: 'boot-replay/win500k-6.1' }
+      cycles:  { description: 'RTL cycles per window', default: '1000000' }
+      windows: { description: 'JSON list of window dirs, or all', default: 'all' }
+      hext:    { description: 'H extension: 1 = RTL built with rtl_core.json "hext": 1 + co-sim Spike with H (WO-081 windows)', default: '0' }
+      ncore:   { description: 'harts: 1 = today; 2 = the dual-core shell (l1-dual) + DUT-driven Spike -p2 co-sim (ci_window_2h.sh, WO-081 C)', default: '1' }
+      plusargs: { description: 'debug: extra sim plusargs for every window (e.g. +ldptrace +l1hktrace); the window keeps tb.log.gz as evidence', default: '' }
+      width:   { description: 'issue width W (rtl_core.json issue_width): 2 = every run so far; 4 = W4', default: '2' }
+      sim_run: { description: 'boot-replay run id whose sim is used', required: true }
+      defines: { description: 'extra verilator defines appended to the build, e.g. +define+HPML_SOC_L1 +define+HPML_TB_BOOT (empty = the build is unchanged)', default: '' }
+permissions: { contents: read, actions: read }
+# Its own group: never queues behind, or cancels, another agent's hpml-core run.
+
+env:
+  REPO: rahulprospera/hp_ml_core
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs: { windows: '${{ steps.p.outputs.windows }}' }
+    steps:
+      - name: Clone data
+        run: |
+          set +e
+          git clone --depth 1 --branch "${{ inputs.data }}" \
+            "https://x-access-token:${{ secrets.RTL_RUN_TOKEN_MLCORE }}@github.com/${{ env.REPO }}.git" data 2>e.txt
+          [ $? -eq 0 ] || { sed -E 's#(https://)[^@]*@#\1***@#g' e.txt; exit 1; }
+      - id: p
+        run: |
+          if [ "${{ inputs.windows }}" = "all" ]; then
+            w=$(ls data/windows | python3 -c 'import sys,json; print(json.dumps(sorted(sys.stdin.read().split(), key=lambda s:int(s.split("_")[1]))))')
+          else
+            w='${{ inputs.windows }}'
+          fi
+          echo "windows=$w" >> "$GITHUB_OUTPUT"; echo "$w"
+
+  # ---------------------------------------------------------------- the co-sim Spike, cached on its patch
+  spike:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Clone code
+        run: |
+          set +e
+          git clone --depth 1 --branch "${{ inputs.branch }}" \
+            "https://x-access-token:${{ secrets.RTL_RUN_TOKEN_MLCORE }}@github.com/${{ env.REPO }}.git" src 2>e.txt
+          [ $? -eq 0 ] || { sed -E 's#(https://)[^@]*@#\1***@#g' e.txt; exit 1; }
+      - name: Cache co-sim Spike
+        id: sc
+        uses: actions/cache@v4
+        with: { path: /opt/spike-hpml, key: "spike-hpml-16c0b60-${{ hashFiles('src/test/boot_replay/spike_hpml_full.patch') }}-n${{ inputs.ncore }}-${{ inputs.ncore == '2' && hashFiles('src/test/boot_replay/spike_cosim2h.patch') || '0' }}-u2404" }
+      - name: Build co-sim Spike (miss only)
+        if: steps.sc.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git g++ make autoconf device-tree-compiler libboost-regex-dev libboost-system-dev
+          git clone https://github.com/riscv-software-src/riscv-isa-sim /tmp/spk && cd /tmp/spk
+          git checkout 16c0b60
+          git apply "$GITHUB_WORKSPACE/src/test/boot_replay/spike_hpml_full.patch"
+          if [ "${{ inputs.ncore }}" = "2" ]; then git apply "$GITHUB_WORKSPACE/src/test/boot_replay/spike_cosim2h.patch"; fi
+          mkdir build && cd build && ../configure --prefix=/opt/spike-hpml && make -j"$(nproc)" && sudo make install
+          test -x /opt/spike-hpml/bin/spike || { echo "SPIKE DID NOT INSTALL"; exit 1; }
+
+  # ---------------------------------------------------------------- one job per window
+  window:
+    needs: [plan, spike]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 5          # leave runners for the other agents' CI
+      matrix: { w: '${{ fromJson(needs.plan.outputs.windows) }}' }
+    steps:
+      - name: Clone code + data
+        run: |
+          set +e
+          for x in "src ${{ inputs.branch }}" "data ${{ inputs.data }}"; do set -- $x
+            git clone --depth 1 --branch "$2" \
+              "https://x-access-token:${{ secrets.RTL_RUN_TOKEN_MLCORE }}@github.com/${{ env.REPO }}.git" "$1" 2>e.txt
+            [ $? -eq 0 ] || { sed -E 's#(https://)[^@]*@#\1***@#g' e.txt; exit 1; }
+          done
+      - name: Restore co-sim Spike
+        uses: actions/cache/restore@v4
+        with: { path: /opt/spike-hpml, key: "spike-hpml-16c0b60-${{ hashFiles('src/test/boot_replay/spike_hpml_full.patch') }}-n${{ inputs.ncore }}-${{ inputs.ncore == '2' && hashFiles('src/test/boot_replay/spike_cosim2h.patch') || '0' }}-u2404", fail-on-cache-miss: true }
+      - uses: actions/download-artifact@v4
+        with: { name: boot-sim-w2, path: sim, run-id: '${{ inputs.sim_run }}', github-token: '${{ github.token }}' }
+      - name: deps
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf device-tree-compiler python3
+      - name: Replay ${{ matrix.w }}
+        run: |
+          chmod +x sim/tb
+          # the co-sim Spike runs the window's ISA: H on for the hext=1 arm (cosim_window.sh reads HPML_SPIKE_ISA)
+          if [ "${{ inputs.hext }}" = "1" ]; then export HPML_SPIKE_ISA=rv64imah_zicsr_zifencei_zicntr_svadu; fi
+          if [ "${{ inputs.ncore }}" = "2" ]; then
+            bash src/test/boot_replay/ci_window_2h.sh "${{ matrix.w }}" data "$PWD/sim/tb" /opt/spike-hpml/bin/spike \
+              "$PWD/data/image/fw_payload.elf" "${{ inputs.cycles }}" "$PWD/out"
+          else
+            TB_PLUS="${{ inputs.plusargs }}" bash src/test/boot_replay/ci_window.sh "${{ matrix.w }}" data "$PWD/sim/tb" /opt/spike-hpml/bin/spike \
+              "${{ inputs.cycles }}" "$PWD/out"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verdict-${{ matrix.w }}
+          path: |
+            out/summary.txt
+            out/verdict.txt
+            out/evidence/
+          retention-days: 14
+
+  summary:
+    needs: window
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: verdict-*, path: v }
+      - name: Score
+        run: |
+          cat v/*/summary.txt 2>/dev/null | sort -t_ -k2 -n > all.txt
+          n=$(wc -l < all.txt); w=$(grep -c 'WEDGE' all.txt || true)
+          if [ "${{ inputs.ncore }}" = "2" ]; then p=$(grep '| h0 MATCH' all.txt | grep '| h1 MATCH' | grep -vc 'WEDGE' || true)
+          else p=$(grep '| MATCH' all.txt | grep -vc WEDGE || true); fi
+          { echo "## Boot replay (hext=${{ inputs.hext }}, ncore=${{ inputs.ncore }}, defines='${{ inputs.defines }}'): PASS $p / $n  (wedges: $w)"; echo '```'; cat all.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "PASS $p / $n"; cat all.txt
