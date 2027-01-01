@@ -76,6 +76,7 @@ jobs:
             echo "$k build rc=$rc in $(( ($(date +%s)-s)/60 )) min, peak ${pk} GB, errors $(grep -c '^%Error' /tmp/build_$k.log)" | tee -a /tmp/summary
             grep '^%Error' /tmp/build_$k.log | sed -E 's/^(%Error[^:]*: [^:]+:[0-9]+).*/\1/' | head -8
             [ $k = hier ] && echo "hier block models: $(ls -d /mnt/rtlbuild/hier/*/ 2>/dev/null | wc -l) sub-builds" | tee -a /tmp/summary
+            [ $k = hier ] && { echo "per block: generated C++ MB, name"; for d in /mnt/rtlbuild/hier/ /mnt/rtlbuild/hier/*/; do echo "$(cat $d*.cpp $d*.h 2>/dev/null | wc -c | awk '{printf "%.0f", $1/1048576}') $(basename $d)"; done | sort -rn; } | tee -a /tmp/summary
           done
           exit 0
       - name: Run cm1 on both, judge
