@@ -35,7 +35,7 @@ jobs:
   rate:
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 240   # 01/01 master: fetch_dcpl W4 good run 2 h 17; 150 cancelled FE bundle-1 rates
     strategy:
       fail-fast: false
       max-parallel: 20
