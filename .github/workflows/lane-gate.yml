@@ -1,0 +1,255 @@
+name: lane-gate
+# PUBLIC runner-shell.  NO RTL COMMITTED HERE.  Clones the PRIVATE hp_ml_core at runtime.
+# The hpml-core gate (same directed tests, same random programs, same seeds, same scripts) for a lane-composed tree: the only difference is the
+# BUILD, --hierarchical with the bench probes off and the L1 on (one flat model of that tree does not fit a runner).  Mac lanes agent, 2027-01-01.
+on:
+  workflow_dispatch:
+    inputs:
+      branch: { description: 'hp_ml_core branch', default: 'ci-l2r1229s66-w4' }
+      seeds:  { description: 'differential seeds', default: '1 2 3' }
+      n:      { description: 'random programs per seed', default: '65' }
+      widths: { description: 'issue widths, JSON list (e.g. [2] or [2,4])', default: '[4]' }
+permissions: { contents: read }
+concurrency: { group: 'lane-gate-${{ inputs.branch }}', cancel-in-progress: false }
+
+env:
+  REPO: rahulprospera/hp_ml_core
+
+jobs:
+  # ---------------------------------------------------------------- tools: warm both caches ONCE
+  # Without this, every downstream job misses on the first run and they all build spike in parallel.
+  tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Cache Verilator
+        id: vc
+        uses: actions/cache@v4
+        with: { path: /opt/verilator, key: verilator-v5.048-u2404 }
+      - name: Build Verilator (miss only)
+        if: steps.vc.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git perl python3 make autoconf g++ flex bison ccache \
+            libgoogle-perftools-dev numactl zlib1g-dev help2man libfl-dev
+          git clone https://github.com/verilator/verilator /tmp/v && cd /tmp/v
+          git checkout v5.048 || git checkout stable
+          autoconf && ./configure --prefix=/opt/verilator && make -j"$(nproc)" && sudo make install
+      - name: Cache Spike
+        id: sc
+        uses: actions/cache@v4
+        with: { path: /opt/spike, key: spike-riscv-isa-sim-u2404-master2 }
+      - name: Build Spike (miss only)
+        if: steps.sc.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git g++ make autoconf device-tree-compiler \
+            libboost-regex-dev libboost-system-dev python3
+          # ⚠ NOT v1.1.0 -- IT DOES NOT COMPILE on Ubuntu 24.04 / gcc 13 (rfb.o, device.o).  Master
+          # builds, so track it; the LOG FORMAT skew against `mkmeta.py` is handled by the
+          # diagnostic in the progs step, which prints the real lines so the regex can be matched
+          # to them instead of guessed at.
+          git clone --depth 1 https://github.com/riscv-software-src/riscv-isa-sim /tmp/spk
+          cd /tmp/spk && mkdir build && cd build
+          ../configure --prefix=/opt/spike && make -j"$(nproc)" && sudo make install
+          # ⚠ NO PIPE.  This read `... | head -1`, so the step's exit status was HEAD's -- always 0.
+          # `tools` reported SUCCESS with no spike installed and every downstream job then failed
+          # with 'spike: not found'.  Same PIPESTATUS bug this file fixes twice elsewhere.
+          test -x /opt/spike/bin/spike || { echo "SPIKE DID NOT INSTALL"; exit 1; }
+          /opt/spike/bin/spike --help >/tmp/sp.txt 2>&1; head -1 /tmp/sp.txt
+
+  # ---------------------------------------------------------------- build: ONE sim per width
+  # Cached on the RTL hash + W, so the 3 differential jobs that share a width restore instead of
+  # rebuilding.  This is the 3.5-4.5 GB step; 16 GB per runner has room, unlike a shared laptop.
+  build:
+    needs: tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy: { fail-fast: false, matrix: { w: "${{ fromJSON(inputs.widths || '[1,2,4]') }}" } }
+    # ⚠ W=4 IS EXPECTED TO FAIL TODAY AND MUST NOT HIDE W=1/W=2.  A composed W=4 elaboration does
+    # not fit this runner (killed twice, run 35527957238 and 35528389512, even at -j 2).  It stays
+    # in the matrix so the failure is visible and dated; it is continue-on-error so the daily
+    # baseline reports on the widths that DO build.  Remove this the day W=4 has a runner that fits.
+    continue-on-error: ${{ matrix.w == 4 }}
+    steps:
+      - uses: actions/cache@v4
+        with: { path: /opt/verilator, key: verilator-v5.048-u2404 }
+      - name: "Free disk, add swap (as hpml-boot-chain-init, where W=4 builds: Mac run 46708882942)"
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/powershell /usr/share/swift /usr/local/.ghcup || true
+          sudo fallocate -l 16G /mnt/swapq && sudo chmod 600 /mnt/swapq && sudo mkswap /mnt/swapq >/dev/null && sudo swapon /mnt/swapq || true
+          free -g
+      - name: Clone private
+        run: |
+          set +e
+          git clone --depth 1 --branch "${{ inputs.branch }}" \
+            "https://x-access-token:${{ secrets.RTL_RUN_TOKEN_MLCORE }}@github.com/${{ env.REPO }}.git" src 2>e.txt
+          [ $? -eq 0 ] || { sed -E 's#(https://)[^@]*@#\1***@#g' e.txt; exit 1; }
+      - name: runtime deps of the cached tools (see the note in the diff job)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq device-tree-compiler ccache g++ python3
+      - name: Build sim W=${{ matrix.w }}
+        run: |
+          export PATH=/opt/verilator/bin:$PATH
+          cd src/rtl
+          python3 - config/rtl_core.json ${{ matrix.w }} <<'PY'
+          import json,sys
+          p,w=sys.argv[1],int(sys.argv[2]); c=json.load(open(p)); c["issue_width"]=w
+          json.dump(c,open(p,"w"),indent=2)
+          PY
+          python3 flow/gen_rtl_config.py >/dev/null
+          mkdir -p build/w
+          # *** W=4 IS THE MEMORY CORNER. ***  A composed W=4 elaboration peaks ~12 GB and the
+          # runner has 16; compiling with one g++ per core on top of that got the job KILLED
+          # ("the runner has received a shutdown signal", run 35527957238) -- it reads like an
+          # infrastructure flake and is really OOM.  W=1/W=2 are far smaller, so only W=4 is capped.
+          BJ=3
+          echo "building W=${{ matrix.w }} with -j $BJ"
+          # the same -Werror set full.sh uses: widths here are f(W), so a leaf whose parameter the
+          # caller forgot is a HARD ERROR, not a warning.  That is what caught hpml_ls_stlfq at W=1.
+          # trees whose DUT is the multi-core shell (rtl/top/hpml_soc.sv) need -y top
+          TOPY=""; if [ -d top ]; then TOPY="-y top"; fi
+          verilator --binary --timing -Wall -Wno-fatal --hierarchical +define+HPML_TB_NOPROBE +define+HPML_SOC_L1 \
+            -Werror-WIDTHEXPAND -Werror-WIDTHTRUNC -Werror-PINMISSING \
+            -j "$BJ" --build-jobs "$BJ" --top-module tb_m5_program \
+            -y prim -y atoms -y leaves -y cluster $TOPY -y tb \
+            --Mdir build/w -o tb tb/tb_m5_program.sv > /tmp/build.log 2>&1 || { grep '^%Error' /tmp/build.log | sed -E 's/^(%Error[^:]*: [^:]+:[0-9]+).*/\1/' | head -8; exit 1; }
+          test -x build/w/tb && echo "block build OK"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sim-w${{ matrix.w }}
+          path: |
+            src/rtl/build/w/tb
+            src/rtl/hpml_cfg.vh
+            src/rtl/config/rtl_core.json
+          retention-days: 3
+
+  # ---------------------------------------------------------------- differential: 9-way fan-out
+  # The phase that found the stq_slot lap bug.  Runs strictly serially on the laptop; here the 9
+  # seed x width combos are 9 runners.  Each builds its own programs (gcc+spike) for its seed.
+  diff:
+    needs: [tools, build]
+    # ⚠ NOT plain `needs`: one width's build failing used to skip EVERY seed x width combo, so a
+    # W=4 OOM hid the W=1 and W=2 differentials entirely (run 35527957238).  With !cancelled() the
+    # combos whose own width built still run; the ones whose artifact is missing fail on download,
+    # which is the honest signal, and fail-fast:false keeps them independent.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      matrix: { w: "${{ fromJSON(inputs.widths || '[1,2,4]') }}", seed: [1, 2, 3] }
+    steps:
+      - uses: actions/cache@v4
+        with: { path: /opt/verilator, key: verilator-v5.048-u2404 }
+      - uses: actions/cache@v4
+        with: { path: /opt/spike, key: spike-riscv-isa-sim-u2404-master2 }
+      - name: RISC-V toolchain
+        # ⚠ THE CACHED TOOLS CARRY RUNTIME DEPS THE CACHE DOES NOT.  /opt/verilator's generated
+        # makefile calls `ccache g++`; /opt/spike shells out to `dtc` to build its DTB.  Both were
+        # installed in `tools` (to BUILD them) and missing here (to RUN them), and each cost a
+        # round.  One set, installed identically in every job that restores a cache.
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf device-tree-compiler ccache g++ python3
+      - name: Clone private
+        run: |
+          set +e
+          git clone --depth 1 --branch "${{ inputs.branch }}" \
+            "https://x-access-token:${{ secrets.RTL_RUN_TOKEN_MLCORE }}@github.com/${{ env.REPO }}.git" src 2>e.txt
+          [ $? -eq 0 ] || { sed -E 's#(https://)[^@]*@#\1***@#g' e.txt; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          name: sim-w${{ matrix.w }}
+          path: dl
+      - name: Stage sim
+        run: |
+          mkdir -p src/rtl/build/w
+          # upload-artifact@v4 strips to the LEAST COMMON ANCESTOR of its paths, which is
+          # `src/rtl` -- so the artifact holds build/w/tb, hpml_cfg.vh, config/rtl_core.json.
+          cp dl/build/w/tb src/rtl/build/w/tb && chmod +x src/rtl/build/w/tb
+          cp dl/hpml_cfg.vh src/rtl/ ; cp dl/config/rtl_core.json src/rtl/config/
+          ls -l src/rtl/build/w/tb
+      - name: Differential  seed=${{ matrix.seed }}  W=${{ matrix.w }}
+        run: |
+          export PATH=/opt/verilator/bin:/opt/spike/bin:$PATH
+          cd src/rtl
+          # ⚠ KEEP THE FAILURE DETAIL.  full.sh pipes this through `grep "FAILED programs"` and
+          # THROWS THE DIAGNOSIS AWAY -- when 44/65 failed I had to re-run by hand to see anything.
+          SEED=${{ matrix.seed }} N=${{ inputs.n }} SIM=build/w/tb bash flow/rand_diff.sh 2>&1 | tee /tmp/d.log
+          exit ${PIPESTATUS[0]}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diff-s${{ matrix.seed }}-w${{ matrix.w }}
+          path: /tmp/d.log
+          retention-days: 14
+
+  # ---------------------------------------------------------------- directed kernels, per width
+  directed:
+    needs: [tools, build]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    strategy: { fail-fast: false, matrix: { w: "${{ fromJSON(inputs.widths || '[1,2,4]') }}" } }
+    steps:
+      - uses: actions/cache@v4
+        with: { path: /opt/verilator, key: verilator-v5.048-u2404 }
+      - uses: actions/cache@v4
+        with: { path: /opt/spike, key: spike-riscv-isa-sim-u2404-master2 }
+      - name: RISC-V toolchain
+        # ⚠ THE CACHED TOOLS CARRY RUNTIME DEPS THE CACHE DOES NOT.  /opt/verilator's generated
+        # makefile calls `ccache g++`; /opt/spike shells out to `dtc` to build its DTB.  Both were
+        # installed in `tools` (to BUILD them) and missing here (to RUN them), and each cost a
+        # round.  One set, installed identically in every job that restores a cache.
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc-riscv64-unknown-elf binutils-riscv64-unknown-elf device-tree-compiler ccache g++ python3
+      - name: Clone private
+        run: |
+          set +e
+          git clone --depth 1 --branch "${{ inputs.branch }}" \
+            "https://x-access-token:${{ secrets.RTL_RUN_TOKEN_MLCORE }}@github.com/${{ env.REPO }}.git" src 2>e.txt
+          [ $? -eq 0 ] || { sed -E 's#(https://)[^@]*@#\1***@#g' e.txt; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          name: sim-w${{ matrix.w }}
+          path: dl
+      - name: Stage sim
+        run: |
+          mkdir -p src/rtl/build/w
+          # upload-artifact@v4 strips to the LEAST COMMON ANCESTOR of its paths, which is
+          # `src/rtl` -- so the artifact holds build/w/tb, hpml_cfg.vh, config/rtl_core.json.
+          cp dl/build/w/tb src/rtl/build/w/tb && chmod +x src/rtl/build/w/tb
+          cp dl/hpml_cfg.vh src/rtl/ ; cp dl/config/rtl_core.json src/rtl/config/
+          ls -l src/rtl/build/w/tb
+      - name: Directed kernels  W=${{ matrix.w }}
+        run: |
+          export PATH=/opt/verilator/bin:/opt/spike/bin:$PATH
+          cd src/rtl
+          # ⚠ NEVER SUPPRESS THIS.  It was `>/dev/null 2>&1 || echo "progs build FAILED"`, which is
+          # exactly the sin this file's commit message accuses full.sh of: the gate reports that
+          # something broke and destroys the only evidence of what.
+          which riscv64-unknown-elf-gcc riscv64-unknown-elf-objcopy spike || true
+          # (an _zicsr_zifencei override lived here for one round on a WRONG hypothesis -- the
+          # empty log was `dtc` missing, not an ISA trap.  Reverted: CI and the laptop must build
+          # the same programs or `k_ipc_corr` stops being a correlation.)
+          bash tb/progs/build.sh 2>&1 | tail -40
+          # *** AND THE KERNELS. ***  `quick.sh` checks t1_ecall, t4/t5_precise, t17_stval_smode,
+          # t18/t19_amo and k_unalign_ld/st; build.sh does not build them, so every run reported
+          # "8 FAILURES" that were all MISSING, never a core fault (run 35528389512).
+          bash tb/progs/build_kern.sh 2>&1 | tail -20 || echo "build_kern reported a failure (see above)"
+          if [ ${PIPESTATUS[0]} -ne 0 ]; then
+            echo "===== progs build FAILED.  Running spike by hand, STDERR AND ALL: ====="
+            E=$(ls tb/progs/build/*.elf 2>/dev/null | head -1)
+            echo "elf: $E"
+            spike --isa=rv64im -m0x80000000:0x40000 --log-commits -l \
+                  --log=/tmp/hand.log "$E" 2>&1 | head -20 || true
+            echo "--- /tmp/hand.log first 5 lines ($(wc -l </tmp/hand.log 2>/dev/null || echo 0) total) ---"
+            head -5 /tmp/hand.log 2>/dev/null || true
+            exit 1
+          fi
+          SIMS=build/w/tb bash flow/quick.sh 2>&1 | tee /tmp/q.log
+          exit ${PIPESTATUS[0]}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: directed-w${{ matrix.w }}
+          path: /tmp/q.log
+          retention-days: 14
