@@ -82,9 +82,19 @@ jobs:
           tar -czf "$NAME/logs.tgz" -C "../$O" log placed.log unplaced.log g.ys meas.sv 2>/dev/null
           SHA=$(git -C "$RUNNER_TEMP/src" rev-parse HEAD 2>/dev/null || echo unknown)
           echo "$NAME ${{ inputs.rtl_repo }} ${{ inputs.rtl_ref }} sha $SHA run ${{ github.run_id }}" > "$NAME/source.txt"
-          git -c user.name=leafflow -c user.email=leafflow@noreply add -A >/dev/null 2>&1
-          git -c user.name=leafflow -c user.email=leafflow@noreply commit -qm "leafflow $NAME run ${{ github.run_id }}" >/dev/null 2>&1
-          for k in 1 2 3 4 5 6 7 8; do
-            git push -q origin "HEAD:${{ inputs.results }}" >/dev/null 2>&1 && { echo "pushed"; exit 0; }
-            sleep $((RANDOM % 20 + 5)); git pull -q --rebase origin "${{ inputs.results }}" >/dev/null 2>&1
+          # PUSH (w33 01/02, owner OK): the old loop did `pull --rebase` on a depth-1 clone; with no merge base the rebase
+          # failed, HEAD stayed at (or moved to) the remote tip, the next push was a no-op and printed "pushed" -- rows were
+          # lost whenever jobs finished together (28 rows on 12/24). Now: keep this job's files aside, and on every attempt
+          # re-apply them on a fresh fetch of the branch tip, commit, push, then CHECK the row is on the remote.
+          B="${{ inputs.results }}"; P=$RUNNER_TEMP/pub; rm -rf "$P"; mkdir -p "$P"; cp -a "$NAME" "$P/"
+          for k in 1 2 3 4 5 6 7 8 9 10; do
+            if git fetch -q --depth 1 origin "$B" >/dev/null 2>&1; then git reset -q --hard FETCH_HEAD; fi
+            rm -rf "$NAME"; cp -a "$P/$NAME" .
+            git -c user.name=leafflow -c user.email=leafflow@noreply add -A >/dev/null 2>&1
+            git -c user.name=leafflow -c user.email=leafflow@noreply commit -qm "leafflow $NAME run ${{ github.run_id }}" >/dev/null 2>&1
+            if git push -q origin "HEAD:$B" >/dev/null 2>&1; then
+              git fetch -q --depth 1 origin "$B" >/dev/null 2>&1 && git cat-file -e "FETCH_HEAD:$NAME/row.tsv" 2>/dev/null \
+                && { echo "pushed"; exit 0; }
+            fi
+            sleep $((RANDOM % 20 + 5))
           done; echo "push FAILED"; exit 1

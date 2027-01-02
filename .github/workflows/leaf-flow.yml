@@ -43,6 +43,7 @@ jobs:
           T_MLCORE: ${{ secrets.RTL_RUN_TOKEN_MLCORE }}
           T_RUN1: ${{ secrets.RTL_RUN_TOKEN1 }}
           T_SECURE: ${{ secrets.RTL_RUN_TOKEN_SECURE }}
+          T_PUSH: ${{ secrets.RTL_BOOT_PUSH_TOKEN }}
         run: |
           set +e
           case "${{ inputs.token }}" in MLCORE) T=$T_MLCORE;; SECURE) T=${T_SECURE:-$T_RUN1};; *) T=$T_RUN1;; esac
@@ -58,6 +59,15 @@ jobs:
             LV=$(kc "${{ inputs.leaves }}"); CP=$(kc "${{ inputs.compose }}")
           fi
           [ "$LV" = ERR ] || [ "$CP" = ERR ] && { echo "list file missing"; exit 1; }
+          # w33 01/02 (owner OK): create the results branch ONCE here. Parallel jobs used to each start their own orphan
+          # branch when it did not exist yet; only one push could win and the others' rows were overwritten or lost.
+          cd "$RUNNER_TEMP" && R="https://x-access-token:$T_PUSH@github.com/${{ env.RES }}.git"
+          if ! git ls-remote --exit-code --heads "$R" "${{ inputs.results }}" >/dev/null 2>&1; then
+            git init -q rb && cd rb && git checkout -q --orphan "${{ inputs.results }}" \
+              && git -c user.name=leafflow -c user.email=leafflow@noreply commit -q --allow-empty -m "results branch ${{ inputs.results }}" \
+              && git push -q "$R" "HEAD:${{ inputs.results }}" >/dev/null 2>&1 || git ls-remote --exit-code --heads "$R" "${{ inputs.results }}" >/dev/null 2>&1 \
+              || { echo "results branch create FAILED"; exit 1; }
+          fi
           echo "leaves=$LV" >> "$GITHUB_OUTPUT"; echo "compose=$CP" >> "$GITHUB_OUTPUT"
           echo "$(echo "$LV" | jq length) leaf jobs, $(echo "$CP" | jq length) compose jobs"
   leaves:

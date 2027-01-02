@@ -75,12 +75,22 @@ jobs:
           git clone -q --depth 1 --branch w33-rates \
             "https://x-access-token:${{ secrets.RTL_BOOT_PUSH_TOKEN }}@github.com/${{ env.RES }}.git" r >/dev/null 2>&1 \
             || { echo "results clone FAILED"; exit 1; }
-          cd r && mkdir -p rows detail logs
-          cp "$O/$B.row.tsv" rows/ 2>/dev/null; cp "$O/$B.detail.txt" detail/ 2>/dev/null
-          tar -czf logs/$B.tgz -C "$O" . 2>/dev/null
-          git -c user.name=w33ci -c user.email=w33ci@noreply add -A >/dev/null 2>&1
-          git -c user.name=w33ci -c user.email=w33ci@noreply commit -qm "box $B run ${{ github.run_id }}" >/dev/null 2>&1
-          for i in 1 2 3 4 5 6 7 8; do
-            git push -q origin HEAD:w33-rates >/dev/null 2>&1 && { echo "pushed"; exit 0; }
-            sleep $((RANDOM % 20 + 5)); git pull -q --rebase origin w33-rates >/dev/null 2>&1
+          # PUSH (w33 01/02, owner OK): same fix as leaf-flow-job.yml -- the depth-1 `pull --rebase` loop lost rows when boxes
+          # finished together (20619 01/01). Files are staged aside and re-applied on a fresh fetch each attempt; success =
+          # this box's detail (or row) is on the remote tip after the push.
+          P=$RUNNER_TEMP/pub; rm -rf "$P"; mkdir -p "$P/rows" "$P/detail" "$P/logs"
+          cp "$O/$B.row.tsv" "$P/rows/" 2>/dev/null; cp "$O/$B.detail.txt" "$P/detail/" 2>/dev/null
+          tar -czf "$P/logs/$B.tgz" -C "$O" . 2>/dev/null
+          CHK=logs/$B.tgz; [ -f "$P/rows/$B.row.tsv" ] && CHK=rows/$B.row.tsv
+          cd r
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            if git fetch -q --depth 1 origin w33-rates >/dev/null 2>&1; then git reset -q --hard FETCH_HEAD; fi
+            mkdir -p rows detail logs; cp -a "$P/." .
+            git -c user.name=w33ci -c user.email=w33ci@noreply add -A >/dev/null 2>&1
+            git -c user.name=w33ci -c user.email=w33ci@noreply commit -qm "box $B run ${{ github.run_id }}" >/dev/null 2>&1
+            if git push -q origin HEAD:w33-rates >/dev/null 2>&1; then
+              git fetch -q --depth 1 origin w33-rates >/dev/null 2>&1 && git cat-file -e "FETCH_HEAD:$CHK" 2>/dev/null \
+                && { echo "pushed"; exit 0; }
+            fi
+            sleep $((RANDOM % 20 + 5))
           done; echo "push FAILED"; exit 1
