@@ -99,11 +99,13 @@ jobs:
             # where the cycles go (CoreMark program addresses and counts only): retires per cycle, gaps with no retire, cycles charged to the pc that ends each gap
             python3 - $d/tb/progs/build/cm1.rtl.retire <<'PY' | tee -a /tmp/summary || true
           import sys, collections
+          allc = []
           prev = None; n = 0; per = collections.Counter(); gap = collections.Counter(); pc_c = collections.Counter(); pc_n = collections.Counter()
           for l in open(sys.argv[1]):
               f = l.split()
               if l[0] == '#' or len(f) < 2: continue
               c = int(f[0]); p = f[1][-6:]; pc_n[p] += 1
+              allc.append(c)
               if c == prev: n += 1; continue
               if prev is not None:
                   per[n] += 1; g = c - prev - 1
@@ -112,6 +114,7 @@ jobs:
               prev = c; n = 1
           print('PROFILE retires-per-cycle:', dict(sorted(per.items())))
           print('PROFILE empty cycles by gap length:', dict(gap))
+          for q in range(5, 101, 5): print('PROFILE point %d%% retired %d cycle %d' % (q, len(allc)*q//100, allc[len(allc)*q//100-1]) if allc else '')
           for p, c in pc_c.most_common(60): print('PROFILE pc %s cycles %d count %d' % (p, c, pc_n[p]))
           PY
             eval "cyc_$k=${cyc:-0}"
